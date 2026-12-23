@@ -371,8 +371,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private var selectionSource: GhosttyTerminalSelectionSource?
     /// Pastes the clipboard's text into a pane or the popup, for Paste in the menu a hold shows.
     var pasteIntoSurface: ((String, UUID) -> Void)?
-    /// The surface of a hold that selected nothing, whose menu offers Paste alone.
+    /// The surface of a hold that selected nothing, whose menu has nothing to copy.
     private var heldEmptySurfaceID: UUID?
+    /// The command under the last hold, for Put in Prompt in its menu.
+    private var heldCommand: String?
 
     /// Called on the main thread when what the keyboard slide works from changes: the input surface's renderer
     /// publishes different rows, the surface starts or stops showing its history, a pane moves, or another surface
@@ -981,9 +983,11 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             return
         }
 
+        let command = command(at: point, in: control)
         switch surface.selectLink(at: point) {
         case .match(let snapshot, let explicitTarget):
             longPressOriginalPoint = nil
+            heldCommand = command
             previewSelectionContext.setAutomaticSelection(
                 visibleText: control.readSelection(),
                 explicitTarget: explicitTarget
@@ -992,6 +996,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             presentSelectionCopyMenu(completing: (point, explicitTarget == nil ? .link : .explicitLink))
         case .noMatch:
             longPressOriginalPoint = nil
+            heldCommand = command
             previewSelectionContext.selectionDidChange()
             applySelectionOutcome(surface.selectWord(at: point), presentMenu: false)
             // Blank cells are an empty spot, like a place with no cells: nothing there to copy.
@@ -1000,11 +1005,24 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             } else {
                 _ = surface.clearSelection()
                 cancelLocalSelectionInteraction()
-                presentPasteMenu(for: surface.id, at: convert(point, from: surface.view))
+                heldCommand = command
+                presentEmptySpotMenu(for: surface.id, at: convert(point, from: surface.view))
             }
         case .unavailable:
             reconcileLocalSelectionAfterLongPress()
         }
+    }
+
+    /// Only for a full-screen program, which wraps its text at spaces; the terminal cuts a shell's long lines anywhere.
+    private func command(at point: CGPoint, in control: GhosttyKitControlSurface) -> String? {
+        guard pasteIntoSurface != nil, control.interactionState().alternateScreen,
+              let cell = control.viewportCell(at: point), let rows = control.readViewportRows()
+        else { return nil }
+        return TerminalHeldCommand.text(
+            rows: rows,
+            heldRow: Int(cell.row),
+            columns: Int(control.viewportSize.columns)
+        )
     }
 
     private func invalidateSelectionMenu() {
@@ -1091,9 +1109,9 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         )
     }
 
-    /// Paste alone, where a hold selected nothing.
-    private func presentPasteMenu(for surfaceID: UUID, at point: CGPoint) {
-        guard canPasteFromClipboard else { return }
+    /// The menu where a hold selected nothing, as between two words or beside the text.
+    private func presentEmptySpotMenu(for surfaceID: UUID, at point: CGPoint) {
+        guard canPasteFromClipboard || heldCommand != nil else { return }
         heldEmptySurfaceID = surfaceID
         selectionEditMenuInteraction.presentEditMenu(
             with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point)
@@ -1104,7 +1122,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         pasteIntoSurface != nil && UIPasteboard.general.hasStrings
     }
 
-    /// Where the menu's Paste goes: the selection's surface, or the one a hold that selected nothing was on.
+    /// Where the menu's pastes go: the selection's surface, or the one a hold that selected nothing was on.
     private var pasteSurfaceID: UUID? {
         if selectionSnapshot.isActive, let (surface, _) = exactLocalSelectionSurface() { return surface.id }
         return heldEmptySurfaceID
@@ -1124,9 +1142,24 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         guard let surfaceID = pasteSurfaceID,
               let text = clipboard.string ?? clipboard.strings?.first, !text.isEmpty
         else { return }
+        endSelection(pasting: text, into: surfaceID)
+    }
+
+    private func endSelection(pasting text: String, into surfaceID: UUID) {
         if let (surface, _) = exactLocalSelectionSurface() { _ = surface.clearSelection() }
         cancelLocalSelectionInteraction()
         pasteIntoSurface?(text, surfaceID)
+    }
+
+    /// Puts the held command into the program's input as a paste, so nothing runs before Return. The text is the one
+    /// that was under the finger, even if the program has drawn over it since.
+    private var putInPromptAction: UIAction? {
+        heldCommand.map { command in
+            UIAction(title: "Put in Prompt", image: UIImage(systemName: "text.insert")) { [weak self] _ in
+                guard let self, let surfaceID = self.pasteSurfaceID else { return }
+                self.endSelection(pasting: command, into: surfaceID)
+            }
+        }
     }
 
     private static func pasteCommand(in elements: [UIMenuElement]) -> UIMenuElement? {
@@ -1362,6 +1395,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         localSelectionControlSurface = nil
         longPressOriginalPoint = nil
         heldEmptySurfaceID = nil
+        heldCommand = nil
         selectionSnapshot = .inactive
         previewSelectionContext.selectionDidChange()
         startSelectionHandle.isHidden = true
@@ -1389,6 +1423,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             return
         }
         if recognizer.state == .began {
+            // The selection is the reader's own from here on.
+            heldCommand = nil
             invalidateSelectionMenu()
             previewSelectionContext.selectionDidChange()
             selectionEditMenuInteraction.dismissMenu()
@@ -1521,8 +1557,9 @@ private final class GhosttyCompositeViewportContainerView: UIView,
               exactLocalSelectionSurface() != nil,
               selectionMenuAnchorHandle != nil
         else {
-            guard heldEmptySurfaceID != nil, let paste else { return nil }
-            return UIMenu(children: [paste])
+            let children = [putInPromptAction, paste].compactMap { $0 }
+            guard heldEmptySurfaceID != nil, !children.isEmpty else { return nil }
+            return UIMenu(children: children)
         }
 
         // Link and Preview actions use a known embedded destination immediately. Plain-text targets
@@ -1532,7 +1569,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 guard context.explicitTarget != nil else { return nil }
                 return (context, context.visibleText)
             }
-        var actions: [UIMenuElement] = []
+        // First, so it is on the menu's first page whatever else there is.
+        var actions: [UIMenuElement] = [putInPromptAction].compactMap { $0 }
         if onPreviewSelection != nil, let prepared = linkSelection,
            let candidate = prepared.context.preview.candidate(for: prepared.text) {
             let context = prepared.context

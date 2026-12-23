@@ -549,10 +549,21 @@ final class GhosttyKitControlSurface {
     }
 
     func readSelection() -> String? {
+        readText(ghostty_terminal_surface_read_selection)
+    }
+
+    /// The viewport's rows as text, from the top; nil while the program is halfway through drawing them.
+    func readViewportRows() -> [String]? {
+        readText(ghostty_terminal_surface_read_viewport_rows)?.components(separatedBy: "\n")
+    }
+
+    private func readText(
+        _ read: (ghostty_terminal_surface_t, UnsafeMutablePointer<ghostty_text_s>)
+            -> ghostty_terminal_surface_input_result_e
+    ) -> String? {
         guard !invalidated else { return nil }
         var text = ghostty_text_s()
-        let result = ghostty_terminal_surface_read_selection(handle, &text)
-        guard result == GHOSTTY_TERMINAL_SURFACE_INPUT_SENT else { return nil }
+        guard read(handle, &text) == GHOSTTY_TERMINAL_SURFACE_INPUT_SENT else { return nil }
         defer {
             let freeResult = ghostty_terminal_surface_free_text(handle, &text)
             assert(freeResult == GHOSTTY_TERMINAL_SURFACE_INPUT_CONSUMED_NO_OUTPUT)
