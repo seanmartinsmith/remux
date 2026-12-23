@@ -7,23 +7,31 @@ struct GhosttyRowShift: Equatable {
     /// How far the rows moved down the screen, toward older content; negative for up.
     var rows: Int
 
-    /// Finds the move of up to `limit` rows (its sign is the direction) that explains `new` best, from one hash for each
-    /// row of the two pictures. A program that scrolls keeps its input line and status in place and may change single
-    /// rows as it moves the others, so the moved block is the run of rows with the most matches over mismatches. Of
-    /// moves that match equally well, the one nearest `limit` is taken. Nil when nothing convincing moved.
-    static func find(from old: [UInt64], to new: [UInt64], limit: Int, blank: UInt64?) -> GhosttyRowShift? {
-        guard old.count == new.count, limit != 0, old != new else { return nil }
-        let count = old.count
-        let direction = limit > 0 ? 1 : -1
+    /// Finds the move that explains `new` best, from one hash for each row of the two pictures. A program that scrolls
+    /// keeps its input line and status in place and may change single rows as it moves the others, so the moved block is
+    /// the run of rows with the most matches over mismatches. Nil when nothing convincing moved, or standing still
+    /// explains as many rows, as among rows that are all alike.
+    ///
+    /// `expected` is the move the reports still on their way add up to. The picture may show another: the answer to a
+    /// report that a later one takes back, or a jump the program made longer. Such a move counts too when most of the
+    /// text took part in it. Of moves that match equally well, the one nearest `expected` is taken.
+    static func find(from old: [UInt64], to new: [UInt64], expected: Int, blank: UInt64?) -> GhosttyRowShift? {
+        guard old.count == new.count, old.count > 2, old != new else { return nil }
+        let most = old.count - 2
         var best: (score: Double, shift: GhosttyRowShift)?
-        for distance in stride(from: min(abs(limit), count - 2), through: 1, by: -1) {
-            let shift = distance * direction
+        for shift in -most ... most where shift != 0 {
             guard let run = bestRun(from: old, to: new, shift: shift, blank: blank) else { continue }
-            if best.map({ run.score > $0.score }) ?? true {
-                let region = min(run.rows.lowerBound, run.rows.lowerBound + shift)
-                    ..< max(run.rows.upperBound, run.rows.upperBound + shift)
-                best = (run.score, GhosttyRowShift(region: region, rows: shift))
+            let isExpected = shift * expected > 0 && abs(shift) <= abs(expected)
+            guard isExpected || run.isMostOfTheText else { continue }
+            if let best {
+                guard run.score > best.score
+                    || (run.score == best.score && abs(shift - expected) < abs(best.shift.rows - expected))
+                else { continue }
             }
+            let region = min(run.rows.lowerBound, run.rows.lowerBound + shift)
+                ..< max(run.rows.upperBound, run.rows.upperBound + shift)
+            guard run.matches > region.count(where: { old[$0] == new[$0] && old[$0] != blank }) else { continue }
+            best = (run.score, GhosttyRowShift(region: region, rows: shift))
         }
         return best?.shift
     }
@@ -35,7 +43,7 @@ struct GhosttyRowShift: Equatable {
         to new: [UInt64],
         shift: Int,
         blank: UInt64?
-    ) -> (score: Double, rows: Range<Int>)? {
+    ) -> (score: Double, rows: Range<Int>, matches: Int, isMostOfTheText: Bool)? {
         let candidates = max(0, -shift) ..< min(old.count, old.count - shift)
         var best: (score: Double, rows: Range<Int>, matches: Int)?
         var start = candidates.lowerBound
@@ -57,7 +65,8 @@ struct GhosttyRowShift: Equatable {
             if score > best?.score ?? 0 { best = (score, start ..< row + 1, matches) }
         }
         guard let best, best.matches >= 3 else { return nil }
-        return (best.score, best.rows)
+        let text = candidates.count { old[$0] != blank }
+        return (best.score, best.rows, best.matches, best.matches * 2 > text)
     }
 }
 
@@ -69,12 +78,17 @@ struct GhosttyRowShift: Equatable {
 struct GhosttyStepScroll {
     /// The rows the program moves for a report.
     let rowsPerReport: Int
-    /// How far ahead of the finger the reports stay, in rows: the time a jump takes to get here, at the finger's speed.
+    /// How far ahead of the finger the reports stay at least, in rows.
     static let lead: Double = 3
+    /// How far ahead of the program's last picture it is asked to be at most, in rows. After a stall on the way all of it
+    /// comes in one picture, and that has to share enough rows with the last one to be recognized.
+    static let mostOutstanding = 18
     /// The travel against the last direction that counts as a turn, so a resting finger's tremble sends nothing.
     static let turn: Double = 1
     /// A program that hasn't moved this long after a report has nothing more to show in that direction.
     static let patience: TimeInterval = 0.4
+    /// How long after the last report a picture that answers one may still come, so the text isn't taken to be at rest.
+    static let answerTime: TimeInterval = 1
     /// Programs take a wheel that turns for one that bounced, and pass over the first report the other way when it comes
     /// this soon after the last one (measured with Claude Code). A turn within that time gets one report more.
     static let bounceTime: TimeInterval = 1.5
@@ -98,6 +112,13 @@ struct GhosttyStepScroll {
     private var turnedAt: Double = 0
     private var waitingSince: TimeInterval?
     private var lastReport: (direction: Int, time: TimeInterval)?
+    /// The finger's speed in rows a second, smoothed.
+    private var speed: Double = 0
+    private var movedAt: TimeInterval?
+    /// How long a jump takes to get here after it was asked for, smoothed.
+    private var delay: TimeInterval = 0
+    /// Where each report on its way takes the program, and when it was sent.
+    private var asked: [(place: Int, time: TimeInterval)] = []
     /// The rows a turn's extra report moves a program that didn't pass one over.
     private var spare = 0
 
@@ -124,8 +145,8 @@ struct GhosttyStepScroll {
     /// The reports still on their way, in rows.
     var outstanding: Int { requested - arrived }
 
-    /// How far the program's next picture may have moved.
-    var reach: Int { outstanding * spare < 0 ? outstanding : outstanding + spare }
+    /// The move the program's next pictures are expected to make in all.
+    var expected: Int { outstanding * spare < 0 ? outstanding : outstanding + spare }
 
     /// A finger came down where the text is now.
     mutating func grab(at now: TimeInterval) {
@@ -133,6 +154,7 @@ struct GhosttyStepScroll {
         landing = nil
         direction = 0
         turnedAt = finger
+        (speed, movedAt) = (0, nil)
     }
 
     /// The finger or its coast moved by `rows`. The result is the reports to send, negative toward newer content.
@@ -140,6 +162,8 @@ struct GhosttyStepScroll {
         guard rows != 0 else { return 0 }
         giveUpWaiting(at: now)
         finger += rows
+        if let movedAt, now > movedAt { speed = speed * 0.7 + abs(rows) / (now - movedAt) * 0.3 }
+        movedAt = now
         let heading: Double = rows > 0 ? 1 : -1
         if direction == 0 {
             direction = heading
@@ -151,7 +175,9 @@ struct GhosttyStepScroll {
             direction = -direction
             turnedAt = finger
         }
-        let short = (finger + direction * Self.lead - Double(requested)) * direction
+        // A jump asked for now gets here when the finger is this much further.
+        let lead = max(Self.lead, speed * delay)
+        let short = (finger + direction * lead - Double(requested)) * direction
         guard short > 0 else { return 0 }
         return ask(Int((short / Double(rowsPerReport)).rounded(.up)) * Int(direction), at: now)
     }
@@ -184,11 +210,21 @@ struct GhosttyStepScroll {
 
     /// The program's picture moved by `rows`.
     mutating func arrive(_ rows: Int, at now: TimeInterval) {
+        let wasOutstanding = outstanding
         arrived += rows
+        while let first = asked.first, (arrived - first.place) * rows >= 0 {
+            asked.removeFirst()
+            delay = delay * 0.5 + (now - first.time) * 0.5
+        }
         let beyond = arrived - requested
-        if beyond * spare > 0 {
-            // It took every report of a turn, so it is further than asked, and the text goes along.
-            spare -= beyond
+        let tookATurnsSpare = beyond * spare > 0
+        // Programs make their jumps longer when reports come fast.
+        let jumpedFurther = wasOutstanding * rows > 0 && beyond * rows > 0
+        // Nothing asked for this: the program moves its text itself, as with new output.
+        let movedByItself = lastReport.map { now - $0.time > Self.patience } ?? true
+        if tookATurnsSpare || jumpedFurther || movedByItself {
+            // The program is further than asked, and the text goes along.
+            spare = tookATurnsSpare ? spare - beyond : 0
             requested = arrived
             if let landing { rest(from: landing.position(at: now), at: now) }
         }
@@ -197,9 +233,9 @@ struct GhosttyStepScroll {
 
     /// The picture changed in a way no move explains: the text is where the picture has it.
     mutating func restart() {
-        let lastReport = lastReport
+        let (lastReport, delay) = (lastReport, delay)
         self = GhosttyStepScroll(rowsPerReport: rowsPerReport)
-        self.lastReport = lastReport
+        (self.lastReport, self.delay) = (lastReport, delay)
     }
 
     /// Where the text should be shown at `now`.
@@ -208,17 +244,22 @@ struct GhosttyStepScroll {
         return landing?.position(at: now) ?? finger
     }
 
-    /// Whether the text has come to rest where the program's picture has it.
+    /// Whether the text has come to rest where the program's picture has it, and no answer to a report is to come.
     func isAtRest(at now: TimeInterval) -> Bool {
         guard let landing, outstanding == 0 else { return false }
+        if let lastReport, now - lastReport.time < Self.answerTime { return false }
         return abs(landing.position(at: now) - Double(arrived)) < 0.02
     }
 
     private mutating func ask(_ reports: Int, at now: TimeInterval) -> Int {
+        let direction = reports.signum()
+        let room = max(Self.mostOutstanding - outstanding * direction, 0) / rowsPerReport
+        let reports = min(abs(reports), room) * direction
         guard reports != 0 else { return 0 }
         requested += reports * rowsPerReport
         waitingSince = outstanding == 0 ? nil : now
-        let direction = reports.signum()
+        if lastReport?.direction != direction { asked = [] }
+        asked.append((requested, now))
         let turns = lastReport.map { $0.direction != direction && now - $0.time < Self.bounceTime } ?? false
         lastReport = (direction, now)
         if turns {
@@ -234,13 +275,14 @@ struct GhosttyStepScroll {
         landing = Landing(from: position, to: arrived, start: now, time: Self.restingTime, fromRest: true)
     }
 
-    /// The program stopped short of what was asked, at an end of its text: that is as far as the text goes.
+    /// The program is done, somewhere else than asked. Short of it is an end of its text: that is as far as the text goes.
     private mutating func giveUpWaiting(at now: TimeInterval) {
         guard let waitingSince, now - waitingSince > Self.patience else { return }
         self.waitingSince = nil
         let position = landing?.position(at: now) ?? finger
         let end = Double(arrived)
-        let overshot = outstanding > 0 ? position > end : position < end
+        let isShort = lastReport.map { $0.direction * outstanding > 0 } ?? false
+        let overshot = isShort && (outstanding > 0 ? position > end : position < end)
         requested = arrived
         spare = 0
         if landing != nil { rest(from: position, at: now) }

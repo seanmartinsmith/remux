@@ -15,7 +15,7 @@ final class GhosttyStepScrollView: UIView {
     static let rowsPerReport = 6
     private static let keptPictures = 6
     /// How fast a wait for a late jump is made up, as a time constant.
-    private static let catchUpTime: Double = 0.05
+    private static let catchUpTime: Double = 0.1
 
     private struct Picture {
         let surface: IOSurfaceRef
@@ -61,6 +61,8 @@ final class GhosttyStepScrollView: UIView {
             return scroll.grab(at: CACurrentMediaTime())
         }
         cancel()
+        // A scroll whose view was cancelled may have gone on without it, and left its state.
+        scroll.restart()
         guard cellPixels > 0 else { return }
         rendererLayer = layer
         self.cellPixels = cellPixels
@@ -127,7 +129,7 @@ final class GhosttyStepScrollView: UIView {
         let shift = GhosttyRowShift.find(
             from: last.rows,
             to: rows,
-            limit: scroll.reach,
+            expected: scroll.expected,
             blank: GhosttyTerminalRowHashes.blank(in: rows)
         )
         if let shift, continuesRegion(shift) {

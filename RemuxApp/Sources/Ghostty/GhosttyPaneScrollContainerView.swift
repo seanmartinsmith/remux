@@ -832,13 +832,16 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
         stepScrollVelocity = 0
         stepScrollMovedAt = nil
-        if surface.scrollRoute == .mouseReport, let layer = GhosttyIOSurfaceFrame.rendererLayer(in: surface.view.layer) {
-            stepScrollView.grab(
-                layer: layer,
-                cellPixels: Int(surface.controlSurface.currentSize().cell_height_px),
-                displayScale: displayScale
-            )
-        }
+        if surface.scrollRoute == .mouseReport { grabStepScroll(on: surface) }
+    }
+
+    private func grabStepScroll(on surface: GhosttyManagedSurface) {
+        guard let layer = GhosttyIOSurfaceFrame.rendererLayer(in: surface.view.layer) else { return }
+        stepScrollView.grab(
+            layer: layer,
+            cellPixels: Int(surface.controlSurface.currentSize().cell_height_px),
+            displayScale: displayScale
+        )
     }
 
     /// Convert the offset delta since the last callback into the same
@@ -914,6 +917,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     /// Moves a program's text with the finger, or with the coast it left, up to the cap on reports.
     private func moveStepScroll(by delta: Double, on surface: GhosttyManagedSurface, at now: TimeInterval) {
+        // The pane changed its size under the finger, as when the drag closes the keyboard: the text slides on from there.
+        if !stepScrollView.isActive { grabStepScroll(on: surface) }
         let cellHeightPoints = Double(max(cellHeight(for: surface), 1))
         let rows = physicsDeltaBudget.clamp(delta, at: now) / cellHeightPoints
         if let stepScrollMovedAt, now > stepScrollMovedAt {

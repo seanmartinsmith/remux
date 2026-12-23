@@ -5212,6 +5212,22 @@ final class HerdrScreenModelTests: XCTestCase {
         }
     }
 
+    /// A drag back closes the keyboard, and the pane grows under the finger. The text goes on sliding with it.
+    func testAProgramsTextStillSlidesAfterThePaneChangedItsSizeUnderTheFinger() async throws {
+        let (container, physics, _) = try await mouseReportContainer(displayScale: 3)
+        let sliding = try XCTUnwrap(container.subviews.compactMap { $0 as? GhosttyStepScrollView }.first)
+        container.scrollViewWillBeginDragging(physics)
+        physics.contentOffset.y -= 5
+        XCTAssertTrue(sliding.isActive)
+
+        container.frame.size.height += 80
+        container.layoutIfNeeded()
+        XCTAssertFalse(sliding.isActive, "what it shows is of the old size")
+        physics.contentOffset.y -= 5
+        XCTAssertTrue(sliding.isActive, "the rest of the drag jumped")
+        container.detachCurrentSurfaceForRemoval()
+    }
+
     /// A pane container over a surface on the given route (mouse reports unless said), laid out at the given
     /// display scale.
     private func mouseReportContainer(

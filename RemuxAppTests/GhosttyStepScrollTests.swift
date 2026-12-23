@@ -12,40 +12,61 @@ final class GhosttyRowShiftTests: XCTestCase {
     func testAMoveIsFoundWithTheRowsThatStayLeftOut() {
         // Six rows older: the text moves down the screen.
         XCTAssertEqual(
-            GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 44), limit: 6, blank: 0),
+            GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 44), expected: 6, blank: 0),
             GhosttyRowShift(region: 0 ..< 20, rows: 6)
         )
         XCTAssertEqual(
-            GhosttyRowShift.find(from: screen(top: 44), to: screen(top: 50), limit: -6, blank: 0),
+            GhosttyRowShift.find(from: screen(top: 44), to: screen(top: 50), expected: -6, blank: 0),
             GhosttyRowShift(region: 0 ..< 20, rows: -6)
         )
     }
 
     func testAPartOfAJumpIsFoundAsFarAsItGot() {
-        XCTAssertEqual(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 46), limit: 6, blank: 0)?.rows, 4)
+        XCTAssertEqual(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 46), expected: 6, blank: 0)?.rows, 4)
     }
 
     func testRowsThatChangeOnTheirOwnDontHideAMove() {
         var moved = screen(top: 44, status: 9_002)
         moved[9] = 77
         XCTAssertEqual(
-            GhosttyRowShift.find(from: screen(top: 50), to: moved, limit: 6, blank: 0),
+            GhosttyRowShift.find(from: screen(top: 50), to: moved, expected: 6, blank: 0),
             GhosttyRowShift(region: 0 ..< 20, rows: 6)
         )
     }
 
     func testNothingIsFoundWhereNothingMoved() {
-        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 50), limit: 6, blank: 0))
-        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 50, status: 1), limit: 6, blank: 0))
-        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 400), limit: 6, blank: 0))
-        // The other way than asked.
-        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 44), limit: -6, blank: 0))
-        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 44), limit: 0, blank: 0))
+        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 50), expected: 6, blank: 0))
+        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 50, status: 1), expected: 6, blank: 0))
+        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 400), expected: 6, blank: 0))
+    }
+
+    /// The answer to a report a later one takes back comes the other way than expected, or when nothing is, and a program
+    /// may jump further than it does as a rule.
+    func testAMoveNobodyExpectedIsFoundWhenMostOfTheTextMadeIt() {
+        for expected in [-6, 0, 3] {
+            XCTAssertEqual(
+                GhosttyRowShift.find(from: screen(top: 50), to: screen(top: 44), expected: expected, blank: 0),
+                GhosttyRowShift(region: 0 ..< 20, rows: 6),
+                "expected \(expected)"
+            )
+        }
+        // Three rows of the old text in a new one are a coincidence, unless they are where they were expected.
+        var other = screen(top: 400)
+        other.replaceSubrange(6 ..< 9, with: screen(top: 50)[0 ..< 3])
+        XCTAssertNil(GhosttyRowShift.find(from: screen(top: 50), to: other, expected: -6, blank: 0))
+        XCTAssertEqual(GhosttyRowShift.find(from: screen(top: 50), to: other, expected: 6, blank: 0)?.rows, 6)
+    }
+
+    func testRowsThatAreAllAlikeHaventMovedWhenAnotherRowChanges() {
+        let table = [UInt64](repeating: 7, count: 20)
+        for expected in [0, 6, -6] {
+            XCTAssertNil(GhosttyRowShift.find(from: table + [0, 1], to: table + [0, 2], expected: expected, blank: 0))
+        }
     }
 
     func testBlankRowsAloneArentAMove() {
         let blank = [UInt64](repeating: 0, count: 20)
-        XCTAssertNil(GhosttyRowShift.find(from: blank + [1, 2], to: blank + [1, 3], limit: 6, blank: 0))
+        XCTAssertNil(GhosttyRowShift.find(from: blank + [1, 2], to: blank + [1, 3], expected: 6, blank: 0))
     }
 }
 
@@ -120,12 +141,12 @@ final class GhosttyStepScrollTests: XCTestCase {
         XCTAssertEqual(scroll.arrived, 12)
         let rows = program.rows(for: scroll.land(velocity: 0, at: 0.5), at: 0.5)
         XCTAssertEqual(rows, -12)
-        XCTAssertEqual(scroll.reach, -12)
+        XCTAssertEqual(scroll.expected, -12)
         // One jump may come in two pictures.
         scroll.arrive(-6, at: 0.52)
-        XCTAssertEqual(scroll.reach, -6)
+        XCTAssertEqual(scroll.expected, -6)
         scroll.arrive(-4, at: 0.53)
-        XCTAssertEqual(scroll.reach, -2)
+        XCTAssertEqual(scroll.expected, -2)
         scroll.arrive(-2, at: 0.54)
         XCTAssertEqual(scroll.outstanding, 0)
         XCTAssertTrue(scroll.isAtRest(at: 1.5))
@@ -171,6 +192,64 @@ final class GhosttyStepScrollTests: XCTestCase {
         XCTAssertEqual(scroll.outstanding, 0)
         // The way back starts at once from there.
         XCTAssertLessThan(scroll.move(by: -1.1, at: 1.1), 0)
+    }
+
+    /// After a stall all of what was asked for comes in one picture, which has to share rows with the one before.
+    func testAProgramThatDoesntAnswerIsAskedForNoMoreThanAPictureCanShow() {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        var sent = 0
+        for step in 1 ... 30 { sent += scroll.move(by: 1, at: Double(step) * 0.01) }
+        XCTAssertEqual(sent, 3)
+        XCTAssertEqual(scroll.outstanding, GhosttyStepScroll.mostOutstanding)
+        scroll.arrive(18, at: 0.31)
+        XCTAssertEqual(scroll.move(by: 1, at: 0.32), 3, "it went on once the program answered")
+    }
+
+    func testReportsGoOutEarlierWhenAnswersTakeLonger() {
+        /// The rows asked for ahead of a finger at 50 rows a second, for a program that answers after `delay`.
+        func ahead(delay: TimeInterval) -> Double {
+            var scroll = GhosttyStepScroll(rowsPerReport: 6)
+            var answers: [(at: TimeInterval, rows: Int)] = []
+            var least = Double.infinity
+            for step in 1 ... 100 {
+                let now = Double(step) * 0.01
+                while let next = answers.first, next.at <= now {
+                    scroll.arrive(next.rows, at: now)
+                    answers.removeFirst()
+                }
+                let reports = scroll.move(by: 0.5, at: now)
+                if reports != 0 { answers.append((now + delay, reports * 6)) }
+                if step > 50 { least = min(least, Double(scroll.requested) - scroll.finger) }
+            }
+            return least
+        }
+        XCTAssertEqual(ahead(delay: 0.01), GhosttyStepScroll.lead, accuracy: 0.6)
+        XCTAssertGreaterThanOrEqual(ahead(delay: 0.1), 4.9, "the text would wait for each jump")
+    }
+
+    /// Claude Code jumps nine rows and more when reports come fast.
+    func testAJumpLongerThanAskedForIsFollowed() {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        XCTAssertEqual(scroll.move(by: 1, at: 0), 1)
+        scroll.arrive(9, at: 0.02)
+        XCTAssertEqual(scroll.outstanding, 0)
+        XCTAssertEqual(scroll.position(at: 0.02), 1, accuracy: 0.0001, "the text left the finger")
+        _ = scroll.land(velocity: 0, at: 0.1)
+        XCTAssertEqual(scroll.requested, 3, "it rests on the stop nearest to the finger, counted from where it is")
+    }
+
+    /// New output moves a program's text with no report on its way: a text at rest goes along, one under a finger stays.
+    func testNewOutputTakesTheTextAlongOnceTheFingerIsGone() {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        scroll.arrive(scroll.move(by: 3, at: 0) * 6, at: 0.01)
+        scroll.arrive(-1, at: 1)
+        XCTAssertEqual(scroll.position(at: 1), 3, accuracy: 0.0001)
+        XCTAssertEqual(scroll.outstanding, 0)
+        scroll.arrive(scroll.land(velocity: 0, at: 1.1) * 6, at: 1.11)
+        for line in 1 ... 5 { scroll.arrive(-1, at: 2 + Double(line) * 0.1) }
+        XCTAssertEqual(scroll.outstanding, 0)
+        XCTAssertEqual(scroll.position(at: 3.5), Double(scroll.arrived), accuracy: 0.02)
+        XCTAssertTrue(scroll.isAtRest(at: 3.5))
     }
 
     func testAFingerCatchesTextComingToRestWhereItIs() {
@@ -240,6 +319,56 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         XCTAssertEqual(view.frame, CGRect(x: 0, y: 0, width: 16, height: 200), "it covers the rows that scroll alone")
         _ = view.land(velocity: 0)
         try await waitForEnd(of: view)
+    }
+
+    /// Where the text on the screen is, in rows from where it was on the picture of line 50; positive for older.
+    private func shown(by view: GhosttyStepScrollView, on picture: Int) throws -> Double {
+        XCTAssertFalse(view.isHidden, "the terminal's own picture shows")
+        let newest = try XCTUnwrap(view.layer.sublayers?.last)
+        return Double(50 - picture) + Double(newest.frame.minY) / Double(Self.cell)
+    }
+
+    /// Four swipes of a screen recording, each shorter than the way to the program and back. The finger is gone, and its
+    /// report taken back, before the picture that answers the report is here. The text jumped four rows and slid back.
+    func testAnAnswerToAReportTakenBackDoesntShow() async throws {
+        let swipes: [(second: Double, direction: Double, touch: Int, answer: Int)] = [
+            (2.88, -1, 70, 42), (5.20, 1, 30, 84), (7.62, -1, 90, 25), (12.63, 1, 90, 25),
+        ]
+        for swipe in swipes {
+            let name = "the swipe at \(swipe.second) s"
+            let layer = CALayer()
+            layer.contents = try picture(top: 50)
+            let view = grabbed(layer)
+            XCTAssertEqual(view.move(by: swipe.direction * 0.6), Int(swipe.direction), name)
+            try await Task.sleep(for: .milliseconds(swipe.touch))
+            XCTAssertEqual(view.land(velocity: 0), -2 * Int(swipe.direction), name)
+            try await Task.sleep(for: .milliseconds(swipe.answer))
+            // The program draws four rows of the jump, and goes back when it reads the next reports.
+            let there = 50 - 4 * Int(swipe.direction)
+            layer.contents = try picture(top: there)
+            XCTAssertLessThan(try abs(shown(by: view, on: there)), 0.7, name)
+            try await Task.sleep(for: .milliseconds(8))
+            layer.contents = try picture(top: 50)
+            XCTAssertLessThan(try abs(shown(by: view, on: 50)), 0.7, name)
+            try await waitForEnd(of: view)
+        }
+    }
+
+    /// A scroll goes on without its view when the pane changes its size under the finger. The next one starts clean.
+    func testAScrollAfterOneThatLostItsViewStartsFromWhereTheTextIs() throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50)
+        let view = grabbed(layer)
+        _ = view.move(by: 1)
+        view.cancel()
+        for _ in 0 ..< 20 { _ = view.move(by: 1) }
+        _ = view.land(velocity: 10)
+
+        view.grab(layer: layer, cellPixels: Self.cell, displayScale: 1)
+        XCTAssertEqual(view.move(by: 1), 1)
+        layer.contents = try picture(top: 46)
+        XCTAssertLessThan(try abs(shown(by: view, on: 46)), 1.1)
+        view.cancel()
     }
 
     /// The first jump of a scroll may come after the finger has gone some rows: the text sets out from where it was.
