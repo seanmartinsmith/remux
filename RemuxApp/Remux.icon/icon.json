@@ -1,39 +1,41 @@
 {
   "groups": [
     {
-      "name": "Panes",
+      "name": "Prompt",
       "layers": [
         {
-          "name": "panes",
-          "image-name": "panes.svg",
-          "glass": true,
-          "hidden": false,
-          "fill-specializations": [
-            {
-              "value": {
-                "solid": "srgb:0.95294,0.92549,0.84706,1.00000"
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "solid": "srgb:0.95294,0.92549,0.84706,1.00000"
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "srgb:0.74902,0.74118,0.73333,1.00000"
-              }
-            }
-          ]
+          "name": "prompt",
+          "image-name": "prompt.svg",
+          "glass": false,
+          "hidden": false
         }
       ],
       "lighting": "individual",
-      "specular": true,
+      "specular": false,
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.2
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Panel",
+      "layers": [
+        {
+          "name": "panel",
+          "image-name": "panel.svg",
+          "glass": false,
+          "hidden": false
+        }
+      ],
+      "lighting": "individual",
+      "specular": false,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
       },
       "translucency": {
         "enabled": false,
@@ -51,8 +53,8 @@
     {
       "value": {
         "linear-gradient": [
-          "srgb:0.09020,0.25098,0.18431,1.00000",
-          "srgb:0.09020,0.25098,0.18431,1.00000"
+          "srgb:0.07843,0.07843,0.08235,1.00000",
+          "srgb:0.03922,0.03922,0.04314,1.00000"
         ]
       }
     },
@@ -60,8 +62,8 @@
       "appearance": "dark",
       "value": {
         "linear-gradient": [
-          "srgb:0.09020,0.25098,0.18431,1.00000",
-          "srgb:0.09020,0.25098,0.18431,1.00000"
+          "srgb:0.07843,0.07843,0.08235,1.00000",
+          "srgb:0.03922,0.03922,0.04314,1.00000"
         ]
       }
     }
