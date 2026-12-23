@@ -154,6 +154,77 @@ final class TmuxScreenModelForegroundActiveCheckTests: XCTestCase {
         await model.stop()
     }
 
+    /// The app leaving the screen closes the connection after a moment, and says nothing of it until it is back, when
+    /// the root opens a new one.
+    func testLeavingTheAppLetsTheSessionGoAndReturningReportsIt() async throws {
+        let transport = ForegroundInactiveTransport(isActive: true)
+        var updates: [TerminalRuntimeStateUpdate] = []
+        let model = TmuxScreenModel(
+            target: makeTarget(),
+            sessionInstanceID: UUID(),
+            transportFactory: { _ in transport },
+            onRuntimeStateChange: { updates.append($0) },
+            initialClientSize: Self.initialClientSize
+        )
+        model.leavingGrace = .milliseconds(50)
+        try await waitUntil("transport did not start") { await transport.didStart() }
+        model.session?.handleStateForTesting(.ready)
+        updates.removeAll()
+
+        model.handleAppLifecyclePhase(.inactive)
+        model.handleAppLifecyclePhase(.background)
+        try await waitUntil("the connection stayed open") { await !transport.closeDispositions().isEmpty }
+        XCTAssertTrue(updates.isEmpty, "a connection closed on purpose was reported while the app was away")
+
+        model.handleAppLifecyclePhase(.inactive)
+        model.handleAppLifecyclePhase(.active)
+        XCTAssertEqual(updates.map(\.source), [.foreground])
+        XCTAssertEqual(updates.first?.state.disconnectedReason?.allowsAutomaticReconnect, true)
+        await model.stop()
+    }
+
+    func testASessionThatOpensJustAfterLeavingIsLetGoToo() async throws {
+        let transport = ForegroundInactiveTransport(isActive: true)
+        let model = TmuxScreenModel(
+            target: makeTarget(),
+            sessionInstanceID: UUID(),
+            transportFactory: { _ in transport },
+            onRuntimeStateChange: { _ in },
+            initialClientSize: Self.initialClientSize
+        )
+        model.leavingGrace = .milliseconds(200)
+        try await waitUntil("transport did not start") { await transport.didStart() }
+
+        model.handleAppLifecyclePhase(.background)
+        model.session?.handleStateForTesting(.ready)
+        try await waitUntil("the connection stayed open") { await !transport.closeDispositions().isEmpty }
+        await model.stop()
+    }
+
+    func testAGlanceAtAnotherAppKeepsTheSession() async throws {
+        let transport = ForegroundInactiveTransport(isActive: true)
+        var updates: [TerminalRuntimeStateUpdate] = []
+        let model = TmuxScreenModel(
+            target: makeTarget(),
+            sessionInstanceID: UUID(),
+            transportFactory: { _ in transport },
+            onRuntimeStateChange: { updates.append($0) },
+            initialClientSize: Self.initialClientSize
+        )
+        model.leavingGrace = .milliseconds(200)
+        try await waitUntil("transport did not start") { await transport.didStart() }
+        model.session?.handleStateForTesting(.ready)
+        updates.removeAll()
+
+        model.handleAppLifecyclePhase(.background)
+        model.handleAppLifecyclePhase(.active)
+        try await Task.sleep(for: .milliseconds(400))
+        let closed = await transport.closeDispositions()
+        XCTAssertTrue(closed.isEmpty)
+        XCTAssertFalse(updates.contains { $0.state.disconnectedReason != nil })
+        await model.stop()
+    }
+
     func testForegroundDoesNotProbeTransportWhileSessionIsStillConnecting() async throws {
         let target = makeTarget()
         let transport = ForegroundInactiveTransport(isActive: false)

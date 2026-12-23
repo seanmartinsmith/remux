@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import GhosttyKit
+import UIKit
 
 /// The screen model for tmux workspaces: owns one GhosttyKitRuntime and one
 /// TmuxTerminalSession per session, connects through the app's
@@ -48,6 +49,11 @@ final class TmuxScreenModel: ObservableObject {
     private var transportFailureObservation: AnyCancellable?
     private var presentationObservation: AnyCancellable?
     private var stopped = false
+    /// How long the session is kept after the app leaves the screen.
+    var leavingGrace = Duration.seconds(5)
+    private var leaving: Task<Void, Never>?
+    /// The connection was closed because the app left the screen, and the root hasn't heard of it.
+    private var hasLetGo = false
     private var initialViewport: TmuxControlViewport?
     private var lastSubmittedClientSize: TmuxSessionController.ClientSize?
     private var lastViewportPointSize: CGSize?
@@ -252,7 +258,18 @@ final class TmuxScreenModel: ObservableObject {
         // (visibility-resume full damage); here we gate drawing.
         session?.setAppActive(phase == .active)
 
+        if phase == .background {
+            letGoAfterLeaving()
+        } else {
+            stay()
+        }
         guard phase == .active else { return }
+        if hasLetGo {
+            hasLetGo = false
+            // As after a connection found dead on return: the root opens a new one.
+            report(.disconnected(GhosttyTerminalDisconnectReasonClassifier.foregroundMissingHost()), source: .foreground)
+            return
+        }
         guard let session, case .ready = session.state else {
             reportForegroundDisconnectedStateIfNeeded()
             return
@@ -261,6 +278,31 @@ final class TmuxScreenModel: ObservableObject {
         Task { [weak self] in
             await self?.handleForegroundActivation()
         }
+    }
+
+    // MARK: Letting go of the session
+
+    /// tmux gives a session's window the size of the client used last, and a phone that was put away still counts: a
+    /// suspended app keeps its connection, and its server notices nothing. So the app closes it a moment after it leaves
+    /// the screen, which gives the window back to the other clients, and opens a new one when it returns. A glance at
+    /// another app within that moment costs nothing.
+    private func letGoAfterLeaving() {
+        guard !stopped, leaving == nil else { return }
+        let time = BackgroundTime(name: "let go of tmux session")
+        leaving = Task { [weak self, leavingGrace] in
+            try? await Task.sleep(for: leavingGrace)
+            // Looked at only now: a session still opening as the app left may be open by this time.
+            if !Task.isCancelled, let self, !self.stopped, let session = self.session, case .ready = session.state {
+                self.hasLetGo = true
+                await session.disconnect()
+            }
+            time.end()
+        }
+    }
+
+    private func stay() {
+        leaving?.cancel()
+        leaving = nil
     }
 
     private func handleForegroundActivation() async {
@@ -336,6 +378,7 @@ final class TmuxScreenModel: ObservableObject {
     func stop(_ reason: TerminalRuntimeStopReason = .sessionEnded) async {
         guard !stopped else { return }
         stopped = true
+        stay()
         stateObservation = nil
         transportFailureObservation = nil
         presentationObservation = nil
@@ -353,6 +396,8 @@ final class TmuxScreenModel: ObservableObject {
     // MARK: Domain state reporting
 
     private func handleSessionState(_ state: TmuxSessionController.SessionState) {
+        // Closed on purpose and out of sight. The return reports it.
+        if hasLetGo { return }
         if case .ready = state {
             pendingForegroundInactiveReason = nil
         }
@@ -421,4 +466,22 @@ final class TmuxScreenModel: ObservableObject {
         kind: .runtime,
         message: "terminal viewport failed to initialize"
     )
+}
+
+/// Time from iOS to finish something after the app has left the screen; without it the app is suspended within seconds.
+@MainActor
+private final class BackgroundTime {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
+    }
 }
