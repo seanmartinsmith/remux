@@ -35,30 +35,12 @@ final class GhosttyKitRuntimeTests: XCTestCase {
         XCTAssertEqual(view.frame.size.height, 1)
     }
 
-    func testPhoneTerminalAppearanceUsesAccessibleMobileDensity() throws {
-        let fontSize = GhosttyTerminalAppearancePolicy.effectiveFontSize(
-            for: .phone,
-            contentSizeCategory: .large
-        )
+    /// The size the settings screen shows for the default is the one a phone's terminal gets.
+    func testPhoneTerminalAppearanceUsesTheDefaultTheSettingsShow() {
+        let fontSize = GhosttyTerminalAppearancePolicy.effectiveFontSize(for: .phone)
 
-        XCTAssertGreaterThanOrEqual(
-            try XCTUnwrap(fontSize),
-            GhosttyTerminalAppearancePolicy.phoneMinimumFontSize
-        )
-        XCTAssertEqual(fontSize, 10)
-    }
-
-    func testPhoneTerminalAppearanceScalesWithAccessibilityTextSize() throws {
-        let regular = GhosttyTerminalAppearancePolicy.effectiveFontSize(
-            for: .phone,
-            contentSizeCategory: .large
-        )
-        let accessibility = GhosttyTerminalAppearancePolicy.effectiveFontSize(
-            for: .phone,
-            contentSizeCategory: .accessibilityExtraExtraExtraLarge
-        )
-
-        XCTAssertGreaterThan(try XCTUnwrap(accessibility), try XCTUnwrap(regular))
+        XCTAssertEqual(fontSize, 9)
+        XCTAssertEqual(fontSize, TerminalSettings.defaultExplicitFontSize)
     }
 
     func testPadTerminalAppearanceUsesGhosttyDefaultDensity() {

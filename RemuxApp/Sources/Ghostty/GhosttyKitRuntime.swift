@@ -93,27 +93,23 @@ enum GhosttyTerminalDeviceClass {
 }
 
 enum GhosttyTerminalAppearancePolicy {
-    static let phoneMinimumFontSize: Float32 = 10
-    static let phoneDefaultFontSize: Float32 = 10
+    /// The same at every iPhone text size: a terminal's text size sets its columns, which programs lay out for.
+    static let phoneDefaultFontSize = TerminalSettings.defaultExplicitFontSize
 
     static func effectiveFontSize(
         for settings: TerminalSettings,
-        deviceClass: GhosttyTerminalDeviceClass,
-        contentSizeCategory: UIContentSizeCategory = .large
+        deviceClass: GhosttyTerminalDeviceClass
     ) -> Float32? {
         if let fontSize = settings.fontSize {
             return fontSize
         }
-        return effectiveFontSize(for: deviceClass, contentSizeCategory: contentSizeCategory)
+        return effectiveFontSize(for: deviceClass)
     }
 
-    static func effectiveFontSize(
-        for deviceClass: GhosttyTerminalDeviceClass,
-        contentSizeCategory: UIContentSizeCategory = .large
-    ) -> Float32? {
+    static func effectiveFontSize(for deviceClass: GhosttyTerminalDeviceClass) -> Float32? {
         switch deviceClass {
         case .phone:
-            return phoneFontSize(contentSizeCategory: contentSizeCategory)
+            return phoneDefaultFontSize
         case .pad:
             return nil
         }
@@ -123,32 +119,14 @@ enum GhosttyTerminalAppearancePolicy {
     static func currentDeviceFontSize(
         settings: TerminalSettings = .default
     ) -> Float32? {
-        let category = UIApplication.shared.preferredContentSizeCategory
         switch UIDevice.current.userInterfaceIdiom {
         case .phone:
-            return effectiveFontSize(
-                for: settings,
-                deviceClass: .phone,
-                contentSizeCategory: category
-            )
+            return effectiveFontSize(for: settings, deviceClass: .phone)
         case .pad:
-            return effectiveFontSize(
-                for: settings,
-                deviceClass: .pad,
-                contentSizeCategory: category
-            )
+            return effectiveFontSize(for: settings, deviceClass: .pad)
         default:
             return settings.fontSize
         }
-    }
-
-    private static func phoneFontSize(contentSizeCategory: UIContentSizeCategory) -> Float32 {
-        let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory)
-        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(
-            for: CGFloat(phoneDefaultFontSize),
-            compatibleWith: traits
-        )
-        return Float32(max(scaled, CGFloat(phoneMinimumFontSize)))
     }
 }
 
@@ -156,27 +134,17 @@ private struct GhosttyTerminalRendererWarmupKey: Hashable {
     let theme: String
     let fontSize: Float32?
     let screenScale: Int
-    let contentSizeCategory: String
 
-    init(
-        terminalSettings: TerminalSettings,
-        screenScale: CGFloat,
-        contentSizeCategory: UIContentSizeCategory
-    ) {
+    init(terminalSettings: TerminalSettings, screenScale: CGFloat) {
         theme = terminalSettings.theme.rawValue
         fontSize = terminalSettings.fontSize
         self.screenScale = Int((screenScale * 1000).rounded())
-        self.contentSizeCategory = contentSizeCategory.rawValue
     }
 
-    /// For `terminalSettings` on this screen at the current text size, which a runtime made now takes its font size from.
+    /// For `terminalSettings` on this screen.
     @MainActor
     init(currentFor terminalSettings: TerminalSettings) {
-        self.init(
-            terminalSettings: terminalSettings,
-            screenScale: UIScreen.main.scale,
-            contentSizeCategory: UIApplication.shared.preferredContentSizeCategory
-        )
+        self.init(terminalSettings: terminalSettings, screenScale: UIScreen.main.scale)
     }
 }
 
@@ -248,7 +216,7 @@ extension TerminalTheme {
 @MainActor
 final class GhosttyKitRuntime {
     private static var initialized = false
-    /// The runtime the renderer was last warmed with, for the settings, screen scale and text size of `key`, kept with
+    /// The runtime the renderer was last warmed with, for the settings and screen scale of `key`, kept with
     /// its colours, which are read from a configuration file of their own: what a terminal is measured with before its
     /// screen exists (`measureWarmed`), without a runtime made or a file read then.
     private static var warmed: (key: GhosttyTerminalRendererWarmupKey, runtime: GhosttyKitRuntime, colors: GhosttyTerminalColors?)?
@@ -286,7 +254,7 @@ final class GhosttyKitRuntime {
     }
 
     /// A terminal area `size` measured, and the colours, for `terminalSettings`, before the terminal's screen exists: by
-    /// the runtime the renderer was warmed with for them at the current screen scale and text size, as a screen made now
+    /// the runtime the renderer was warmed with for them at the current screen scale, as a screen made now
     /// measures; nil if it wasn't (`prewarmTerminalRenderer`), as none is made here.
     static func measureWarmed(
         size: CGSize,

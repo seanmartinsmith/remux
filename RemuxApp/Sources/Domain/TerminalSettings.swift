@@ -1,6 +1,7 @@
 import Foundation
 
 enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
+    case neutralDark
     case ghosttyDefault
     case remuxDark
     case remuxLight
@@ -9,6 +10,8 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
+        case .neutralDark:
+            "Neutral Dark"
         case .ghosttyDefault:
             "Ghostty Default"
         case .remuxDark:
@@ -20,8 +23,10 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var pickerTitle: String {
         switch self {
+        case .neutralDark:
+            "Neutral"
         case .ghosttyDefault:
-            "Default"
+            "Ghostty"
         case .remuxDark:
             "Mocha"
         case .remuxLight:
@@ -31,12 +36,38 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var ghosttyConfigLines: [String] {
         switch self {
+        // Palettes inline: the app bundles no Ghostty theme resources
+        // for "theme = …" to resolve against.
+        case .neutralDark:
+            [
+                "palette = 0=#1a1a1a",
+                "palette = 1=#d04255",
+                "palette = 2=#a8c373",
+                "palette = 3=#e5b567",
+                "palette = 4=#6c99bb",
+                "palette = 5=#9e86c8",
+                "palette = 6=#73bbb2",
+                "palette = 7=#d1d1d1",
+                "palette = 8=#595959",
+                "palette = 9=#dc7381",
+                "palette = 10=#c2d59d",
+                "palette = 11=#edce9b",
+                "palette = 12=#95b6ce",
+                "palette = 13=#bfb0db",
+                "palette = 14=#9ccfc8",
+                "palette = 15=#f0f0f0",
+                "background = #262626",
+                "foreground = #d1d1d1",
+                "cursor-color = #d1d1d1",
+                "cursor-text = #262626",
+                "selection-background = #454545",
+                "selection-foreground = #d1d1d1",
+                "split-divider-color = #3a3a3a",
+            ]
         case .ghosttyDefault:
             []
         case .remuxDark:
             [
-                // Palette inline: the app bundles no Ghostty theme resources
-                // for "theme = …" to resolve against.
                 "palette = 0=#45475a",
                 "palette = 1=#f38ba8",
                 "palette = 2=#a6e3a1",
@@ -97,6 +128,8 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
     /// `src/config/Config.zig`.
     var terminalBackgroundHex: UInt32 {
         switch self {
+        case .neutralDark:
+            0x262626
         case .ghosttyDefault:
             0x282C34
         case .remuxDark:
@@ -109,7 +142,7 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
     /// Whether the theme is light, as a terminal tells programs its colour scheme.
     var isLight: Bool {
         switch self {
-        case .ghosttyDefault, .remuxDark:
+        case .neutralDark, .ghosttyDefault, .remuxDark:
             false
         case .remuxLight:
             true
@@ -121,6 +154,8 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
     /// because a one-pixel line otherwise disappears at mobile scale.
     var terminalCompositeSeparatorHex: UInt32 {
         switch self {
+        case .neutralDark:
+            0x505050
         case .ghosttyDefault:
             0x4F5259
         case .remuxDark:
@@ -134,8 +169,8 @@ enum TerminalTheme: String, CaseIterable, Codable, Identifiable, Sendable {
 struct TerminalSettings: Equatable, Codable, Sendable {
     static let minimumFontSize: Float32 = 5
     static let maximumFontSize: Float32 = 24
-    static let defaultExplicitFontSize: Float32 = 10
-    static let `default` = TerminalSettings(fontSize: nil, theme: .ghosttyDefault)
+    static let defaultExplicitFontSize: Float32 = 9
+    static let `default` = TerminalSettings(fontSize: nil, theme: .neutralDark)
 
     var fontSize: Float32?
     var theme: TerminalTheme
@@ -185,7 +220,9 @@ struct TerminalSettings: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case fontSize
-        case theme
+        // A theme saved by an earlier build, under "theme", isn't read: the default changed, and a saved default can't
+        // be told from a theme someone picked, so everyone starts again from it once.
+        case theme = "terminalTheme"
         case allowInsecureRSAHostKeys
         case zoomMultipaneWindowsByDefault
         // A layout saved by an earlier build, under "toolbarKeys", isn't read: the default pages changed during the
@@ -202,7 +239,7 @@ struct TerminalSettings: Equatable, Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             fontSize: try container.decodeIfPresent(Float32.self, forKey: .fontSize),
-            theme: try container.decodeIfPresent(TerminalTheme.self, forKey: .theme) ?? .ghosttyDefault,
+            theme: try container.decodeIfPresent(TerminalTheme.self, forKey: .theme) ?? .neutralDark,
             allowInsecureRSAHostKeys: try container.decodeIfPresent(Bool.self, forKey: .allowInsecureRSAHostKeys) ?? false,
             zoomMultipaneWindowsByDefault: try container.decodeIfPresent(
                 Bool.self,

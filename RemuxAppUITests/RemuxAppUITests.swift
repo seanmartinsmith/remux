@@ -1300,7 +1300,7 @@ final class RemuxAppUITests: XCTestCase {
         tapFontDefaultToggle()
         let fontSize = app.descendants(matching: .any)["settings.font-size"]
         XCTAssertTrue(fontSize.waitForExistence(timeout: 2))
-        XCTAssertEqual(fontSize.label, "Font size, 10")
+        XCTAssertEqual(fontSize.label, "Font size, 9")
 
         let themeButton = app.descendants(matching: .any)["settings.theme"]
         XCTAssertTrue(themeButton.waitForExistence(timeout: 2))

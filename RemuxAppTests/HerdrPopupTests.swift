@@ -469,16 +469,21 @@ final class HerdrPopupTests: XCTestCase {
         // a bridge, as the search holds the main actor.
         let runtime = try GhosttyKitRuntime(terminalSettings: .default)
         let viewport = try XCTUnwrap(try runtime.measureTmuxViewportLayout(size: CGSize(width: 390, height: 844), scale: 3)?.controlViewport)
+        func atScaleTwo(_ width: CGFloat, _ height: CGFloat) throws -> TmuxControlViewport? {
+            try runtime.measureTmuxViewportLayout(size: CGSize(width: width, height: height), scale: 2)?.controlViewport
+        }
+        let width = try XCTUnwrap(try stride(from: CGFloat(300), through: 480, by: 1).first {
+            try atScaleTwo($0, 844)?.columns == viewport.columns
+        }, "no screen at scale 2 has the grid's columns")
         let height = try XCTUnwrap(try stride(from: CGFloat(600), through: 1100, by: 1).first {
-            let other = try runtime.measureTmuxViewportLayout(size: CGSize(width: 390, height: $0), scale: 2)?.controlViewport
-            return other?.columns == viewport.columns && other?.rows == viewport.rows
-        }, "no screen at scale 2 has the grid")
+            try atScaleTwo(width, $0)?.rows == viewport.rows
+        }, "no screen at scale 2 has the grid's rows")
         let harness = await makeHarness()
         let (_, attach, cell) = try await attachedPopup(harness)
         let grid = try Self.grid(harness)
         let before = await attach.writtenCount
 
-        harness.model.prepareViewport(size: CGSize(width: 390, height: height), scale: 2)
+        harness.model.prepareViewport(size: CGSize(width: width, height: height), scale: 2)
         let next = try XCTUnwrap(harness.model.measurement?.cellMetrics)
         XCTAssertEqual(try Self.grid(harness), grid, "the scale changed the grid")
         XCTAssertNotEqual(next.pixelWidth, cell.pixelWidth, "the scale kept the cell's pixels")

@@ -92,7 +92,7 @@ private extension UIColor {
     static let remuxAppBackground = UIColor { traits in
         switch traits.userInterfaceStyle {
         case .dark:
-            UIColor(red: 0.15, green: 0.17, blue: 0.21, alpha: 1.0)
+            UIColor(white: 0.149, alpha: 1)
         default:
             .systemGroupedBackground
         }
@@ -101,7 +101,7 @@ private extension UIColor {
     static let remuxAppRowSurface = UIColor { traits in
         switch traits.userInterfaceStyle {
         case .dark:
-            UIColor(red: 0.21, green: 0.23, blue: 0.28, alpha: 1.0)
+            UIColor(white: 0.21, alpha: 1)
         default:
             .secondarySystemGroupedBackground
         }
@@ -112,7 +112,7 @@ private extension UIColor {
     static let remuxAppSelectedRowSurface = UIColor { traits in
         switch traits.userInterfaceStyle {
         case .dark:
-            UIColor(red: 0.318, green: 0.333, blue: 0.373, alpha: 1.0)
+            UIColor(white: 0.32, alpha: 1)
         default:
             .systemGray4
         }
@@ -130,7 +130,7 @@ private extension UIColor {
     static let remuxAppSectionHeader = UIColor { traits in
         switch traits.userInterfaceStyle {
         case .dark:
-            UIColor(red: 0.72, green: 0.74, blue: 0.80, alpha: 1.0)
+            UIColor(white: 0.74, alpha: 1)
         default:
             .secondaryLabel
         }
@@ -139,7 +139,7 @@ private extension UIColor {
     static let remuxAppRowIconForeground = UIColor { traits in
         switch traits.userInterfaceStyle {
         case .dark:
-            UIColor(red: 0.79, green: 0.83, blue: 0.91, alpha: 1.0)
+            UIColor(white: 0.83, alpha: 1)
         default:
             .secondaryLabel
         }

@@ -2,8 +2,32 @@ import XCTest
 @testable import Remux
 
 final class TerminalSettingsTests: XCTestCase {
-    func testDefaultSettingsProduceNoGhosttyConfig() {
-        XCTAssertNil(TerminalSettings.default.ghosttyConfigContents)
+    func testGhosttysOwnThemeProducesNoGhosttyConfig() {
+        XCTAssertNil(TerminalSettings(fontSize: nil, theme: .ghosttyDefault).ghosttyConfigContents)
+    }
+
+    func testDefaultThemeIsNeutralDark() throws {
+        XCTAssertEqual(TerminalSettings.default.theme, .neutralDark)
+        XCTAssertEqual(try JSONDecoder().decode(TerminalSettings.self, from: Data("{}".utf8)).theme, .neutralDark)
+    }
+
+    /// The app draws its own background around the terminal, so a theme's two must be the same.
+    func testEachThemesBackgroundIsTheOneItGivesGhostty() {
+        for theme in TerminalTheme.allCases where theme != .ghosttyDefault {
+            let hex = String(format: "%06x", theme.terminalBackgroundHex)
+            XCTAssertTrue(theme.ghosttyConfigLines.contains("background = #\(hex)"), theme.displayName)
+        }
+    }
+
+    func testAThemeSavedByAnEarlierBuildGivesWayToTheDefault() throws {
+        let saved = Data(#"{"fontSize":16,"theme":"ghosttyDefault"}"#.utf8)
+        let settings = try JSONDecoder().decode(TerminalSettings.self, from: saved)
+        XCTAssertEqual(settings.theme, .neutralDark)
+        XCTAssertEqual(settings.fontSize, 16)
+
+        let picked = TerminalSettings(fontSize: 16, theme: .ghosttyDefault)
+        let reloaded = try JSONDecoder().decode(TerminalSettings.self, from: JSONEncoder().encode(picked))
+        XCTAssertEqual(reloaded.theme, .ghosttyDefault)
     }
 
     func testSettingsNormalizeExplicitFontSize() {
@@ -73,8 +97,8 @@ final class TerminalSettingsTests: XCTestCase {
     }
 
     func testKeyLayoutsSavedByEarlierBuildsGiveWayToTheDefault() throws {
-        let twoPages = Data(#"{"fontSize":16,"theme":"remuxLight","toolbarKeys":{"pages":[{"first":"control","second":"escape","third":"tab"},{"first":"shiftTab","second":"shift","third":"alt"}]}}"#.utf8)
-        let onePage = Data(#"{"fontSize":16,"theme":"remuxLight","toolbarKeys":{"first":"escape","second":"control","third":"home"}}"#.utf8)
+        let twoPages = Data(#"{"fontSize":16,"terminalTheme":"remuxLight","toolbarKeys":{"pages":[{"first":"control","second":"escape","third":"tab"},{"first":"shiftTab","second":"shift","third":"alt"}]}}"#.utf8)
+        let onePage = Data(#"{"fontSize":16,"terminalTheme":"remuxLight","toolbarKeys":{"first":"escape","second":"control","third":"home"}}"#.utf8)
 
         for data in [twoPages, onePage] {
             let settings = try JSONDecoder().decode(TerminalSettings.self, from: data)
@@ -196,8 +220,7 @@ final class TerminalSettingsTests: XCTestCase {
 
         let fontSize = GhosttyTerminalAppearancePolicy.effectiveFontSize(
             for: settings,
-            deviceClass: .phone,
-            contentSizeCategory: .accessibilityExtraExtraExtraLarge
+            deviceClass: .phone
         )
 
         XCTAssertEqual(fontSize, 14)
