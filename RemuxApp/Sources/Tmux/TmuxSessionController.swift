@@ -355,7 +355,9 @@ final class TmuxSessionController: @unchecked Sendable {
             }
             config.history_line_limit_is_set = true
             config.history_line_limit = 2_000
-            config.max_scrollback = 10_000
+            // Bytes: about 50,000 rows on a phone's width, which take their memory only as they come in. When the
+            // limit is reached the oldest rows go some 800 at once, and what a reader has on screen goes with them.
+            config.max_scrollback = 25_000_000
             config.initial_columns = columns
             config.initial_rows = rows
 
