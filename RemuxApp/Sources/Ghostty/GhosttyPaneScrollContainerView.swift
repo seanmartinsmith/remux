@@ -166,9 +166,19 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// repaint, so that cap stays low. An alt-screen-cursor tick is one cursor key moving one line, and a
     /// remote-history tick moves the server's history one line, which the server draws at its own frame rate
     /// however many ticks arrive, so fast flicks on those routes need a higher cap.
-    private static let maxMouseReportTicksPerSecond: Double = 60
+    private static let maxMouseReportTicksPerSecond: Double = 20
     private static let maxAltScreenTicksPerSecond: Double = 150
     private static let maxRemoteHistoryTicksPerSecond: Double = 180
+
+    /// The rows of finger travel that send one mouse report. A program moves several rows for each report, so at one
+    /// report per row the text outruns the finger; at one for every sixth it stays with a finger on a program that
+    /// moves six.
+    private static let rowsPerMouseReport: Double = 6
+    /// The rows of travel that send one tick on the gesture's route.
+    private var physicsRowsPerTick: Double = 1
+    /// Travel added to a gesture's first move, in points: half a tick's, so the text steps as the finger is halfway to
+    /// the next step, and is never more than half a step from it.
+    private var physicsLead: Double = 0
 
     /// When this view last forwarded a scroll. A server's history position that
     /// changes soon after shows the scroll indicator; one that moves with new
@@ -783,21 +793,28 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         // Remote wheel reports are encoded at the pointer position, and the
         // terminal surface rejects a remote scroll with no pointer. Touch input
         // never moves the pointer, so anchor it at the touch point.
-        let location = physicsScrollView.panGestureRecognizer.location(in: surface.view)
+        // A touch beside the pane reaches it too, and the surface sends no report from outside its cells.
+        let touch = physicsScrollView.panGestureRecognizer.location(in: surface.view)
+        let location = CGPoint(
+            x: min(max(touch.x, 0), max(surface.view.bounds.width - 1, 0)),
+            y: min(max(touch.y, 0), max(surface.view.bounds.height - 1, 0))
+        )
         GhosttyRuntimeTrace.diagnostics(
             "scroll.physics begin surface=\(ghosttyDiagnosticShortID(surface.id)) location=\(location.x),\(location.y) offset=\(physicsScrollView.contentOffset.y)"
         )
         _ = submitRouteForwardedMousePosition?(surface.id, location, [])
 
         physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
-        // A row of travel sends one report, so the report cap is that many rows of travel a second.
+        // The cap on ticks as finger travel a second.
         let cellHeightPoints = max(cellHeight(for: surface), 1)
         let ticksPerSecond = switch surface.scrollRoute {
         case .altScreenCursor: Self.maxAltScreenTicksPerSecond
         case .remoteHistory: Self.maxRemoteHistoryTicksPerSecond
         case .mouseReport, .viewport: Self.maxMouseReportTicksPerSecond
         }
-        let budgetUnitsPerSecond = ticksPerSecond * cellHeightPoints
+        physicsRowsPerTick = surface.scrollRoute == .mouseReport ? Self.rowsPerMouseReport : 1
+        physicsLead = physicsRowsPerTick > 1 ? physicsRowsPerTick * cellHeightPoints / 2 : 0
+        let budgetUnitsPerSecond = ticksPerSecond * physicsRowsPerTick * cellHeightPoints
         GhosttyRuntimeTrace.diagnostics(
             "scroll.physics budget cellPts=\(cellHeightPoints) scale=\(displayScale) unitsPerSec=\(budgetUnitsPerSecond)"
         )
@@ -841,7 +858,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
            physicsTailCutoff.shouldStop(
                delta: delta,
                at: now,
-               cellHeightPoints: Double(max(cellHeight(for: surface), 1))
+               cellHeightPoints: Double(max(cellHeight(for: surface), 1)) * physicsRowsPerTick
            ) {
             GhosttyRuntimeTrace.diagnostics(
                 "scroll.physics tailCutoff surface=\(ghosttyDiagnosticShortID(surface.id))"
@@ -854,15 +871,18 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         // Velocity acceleration before the budget, so the per-route
-        // tick cap bounds the effective output.
-        let multiplier = physicsVelocityGain.multiplier(delta: delta, at: now)
+        // tick cap bounds the effective output. It gives reach to ticks of
+        // one row; ticks of several rows have it.
+        let multiplier = physicsRowsPerTick > 1 ? 1 : physicsVelocityGain.multiplier(delta: delta, at: now)
         physicsPeakMultiplier = max(physicsPeakMultiplier, multiplier)
         let accelerated = delta * multiplier
         let budgeted = physicsDeltaBudget.clamp(accelerated, at: now)
         guard budgeted != 0 else { return }
+        let travel = budgeted + (budgeted < 0 ? -physicsLead : physicsLead)
+        physicsLead = 0
 
         let events = physicsForwardingGesture.events(
-            forTranslation: CGPoint(x: 0, y: budgeted),
+            forTranslation: CGPoint(x: 0, y: travel / physicsRowsPerTick),
             phase: .changed
         )
         for event in events {

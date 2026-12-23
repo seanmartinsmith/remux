@@ -5113,10 +5113,10 @@ final class HerdrScreenModelTests: XCTestCase {
     }
 
     /// The terminal counts a row in pixels, so a slow drag of one row sends one row in pixels whatever the
-    /// screen's scale: a program that moves a row per report follows the finger on any device.
+    /// screen's scale: a route that moves a row per tick follows the finger on any device.
     func testASlowDragOfOneRowSendsOneRowInPixelsAtAnyScale() async throws {
         for scale in [CGFloat(2), 3] {
-            let (container, physics, surface) = try await mouseReportContainer(displayScale: scale)
+            let (container, physics, surface) = try await mouseReportContainer(displayScale: scale, route: .altScreenCursor)
             var sent = 0.0
             _ = container.update(
                 surface: surface,
@@ -5143,10 +5143,10 @@ final class HerdrScreenModelTests: XCTestCase {
         }
     }
 
-    /// A hard flick's opening burst carries about three times the steps on Herdr's history as on a program's
-    /// mouse reports: a history step is one line, and Herdr draws at its own rate however many come, while each
-    /// report makes the program repaint.
-    func testHistoryTakesAboutThreeTimesAProgramsStepsInAFlick() async throws {
+    /// A hard flick's opening burst sends a program at most two mouse reports, where Herdr's history takes a dozen
+    /// steps or more: a history step is one line, and Herdr draws at its own rate however many come, while a report
+    /// moves the program several rows and makes it repaint.
+    func testAFlickSendsAProgramFarFewerReportsThanHistoryTakesSteps() async throws {
         var steps: [GhosttySurfaceScrollRoute: Double] = [:]
         for route in [GhosttySurfaceScrollRoute.remoteHistory, .mouseReport] {
             let (container, physics, surface) = try await mouseReportContainer(displayScale: 3, route: route)
@@ -5170,7 +5170,44 @@ final class HerdrScreenModelTests: XCTestCase {
         let history = try XCTUnwrap(steps[.remoteHistory])
         let program = try XCTUnwrap(steps[.mouseReport])
         XCTAssertGreaterThan(program, 0, "the flick sent no reports to the program")
-        XCTAssertEqual(history / program, 3, accuracy: 0.5, "history took \(history) steps against the program's \(program)")
+        // The burst's 1.6 reports, and the half report every drag starts with.
+        XCTAssertEqual(program, 2.1, accuracy: 0.1)
+        XCTAssertGreaterThan(history, 12)
+    }
+
+    /// A program that reads the mouse moves several rows for each report, so a report goes out for every sixth row of
+    /// finger travel, the first halfway to the sixth. On the other routes a tick is a row, and goes out for each.
+    func testAMouseReportStandsForSixRowsOfTravelAndTheFirstForHalf() async throws {
+        let ticksAfterThreeAndSixRows: [(GhosttySurfaceScrollRoute, [Double])] = [
+            (.mouseReport, [1, 1.5]),
+            (.altScreenCursor, [3, 6]),
+        ]
+        for (route, expected) in ticksAfterThreeAndSixRows {
+            let (container, physics, surface) = try await mouseReportContainer(displayScale: 3, route: route)
+            var sent = 0.0
+            _ = container.update(
+                surface: surface,
+                displayScale: 3,
+                submitRouteForwardedMouseScroll: { _, event in
+                    sent += event.deltaY
+                    return .sent
+                },
+                submitRouteForwardedMousePosition: { _, _, _ in .sent }
+            )
+            let cellPixels = Double(surface.controlSurface.currentSize().cell_height_px)
+            let row = CGFloat(cellPixels / 3)
+
+            container.scrollViewWillBeginDragging(physics)
+            for ticks in expected {
+                // Slow enough for the gesture's budget and its speed gain, whatever the route.
+                for _ in 0..<12 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    physics.contentOffset.y -= row / 4
+                }
+                XCTAssertEqual(sent / cellPixels, ticks, accuracy: 0.1, "\(route)")
+            }
+            container.detachCurrentSurfaceForRemoval()
+        }
     }
 
     /// A pane container over a surface on the given route (mouse reports unless said), laid out at the given

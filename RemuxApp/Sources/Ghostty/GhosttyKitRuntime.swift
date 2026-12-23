@@ -525,9 +525,6 @@ private final class GhosttyKitRuntimeState {
         contents += "window-padding-x = 0\n"
         contents += "window-padding-y = 0\n"
         contents += "window-padding-balance = false\n"
-        // A program that scrolls several lines for each wheel report outruns the finger at one report per row, so
-        // a report goes out for every sixth row of travel. The panes' own history scrolls outside this setting.
-        contents += "mouse-scroll-multiplier = precision:0.17\n"
 
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("remux-ghostty-\(UUID().uuidString).conf")

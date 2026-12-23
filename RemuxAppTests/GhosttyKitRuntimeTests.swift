@@ -305,8 +305,7 @@ extension GhosttyKitRuntimeTests {
             onFailure: { _ in }
         )
         XCTAssertTrue(control.sendMousePosition(CGPoint(x: 20, y: 20)))
-        // The finger travel that sends one report, with the multiplier `GhosttyKitRuntime` sets.
-        let row = Double(try fixture.surfaceSize().cell_height_px) / 0.17
+        let row = Double(try fixture.surfaceSize().cell_height_px)
         func scroll(_ rows: Double, _ momentum: GhosttySurfaceMouseScrollMods.Momentum) {
             _ = control.sendMouseScroll(GhosttySurfaceMouseScrollEvent(
                 deltaX: 0,
