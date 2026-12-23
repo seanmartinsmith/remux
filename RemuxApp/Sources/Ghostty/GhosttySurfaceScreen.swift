@@ -277,7 +277,10 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                         && inputCoordinator.isSoftwareKeyboardVisible
                         && softwareKeyboardOverlapHeight > 0
                         && selectionSheet == nil && !isFindPresented
-                        ? GhosttyKeyboardViewportRequest(size: terminalAreaSize, scale: displayScale)
+                        ? GhosttyKeyboardViewportRequest(
+                            size: GhosttyPhoneChromeLayout.terminalSize(in: terminalAreaSize),
+                            scale: displayScale
+                        )
                         : nil
                     let viewportTraceContext = GhosttyTerminalViewportTraceLayoutContext(
                         screenSize: screenProxy.size,
@@ -299,6 +302,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             surfaceLookup: model.terminalManagedSurfaceLookup,
                             projection: screenProjection.viewport,
                             canvasSize: terminalViewportSize,
+                            margins: GhosttyPhoneChromeLayout.terminalMargins,
                             slidesTallerGrid: model.slidesTallerGrid,
                             onScrollBack: handleScrollBack,
                             onLiveRowsOffer: model.offersLatestOutput ? { isLiveRowsOffered = $0 } : nil,
@@ -2936,10 +2940,23 @@ struct GhosttyPhoneChromeLayout: Equatable {
         GhosttyKeyboardChromeSizing.baselineHeight + Self.topPadding + bottomPadding
     }
 
-    /// The terminal's area in a screen of this size, as if no keyboard were up: all of it above the toolbar.
+    /// The space between the terminal and the edges of the area it shows in, so its text doesn't touch the glass. The
+    /// app keeps it around the panes: a surface has no padding, so its cells start at its origin.
+    static let terminalMargins = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+
+    /// The terminal's size in an area of `size`: all of it inside the margins.
+    static func terminalSize(in size: CGSize) -> CGSize {
+        GhosttyTerminalViewportCoordinator.normalized(CGSize(
+            width: size.width - terminalMargins.left - terminalMargins.right,
+            height: size.height - terminalMargins.top - terminalMargins.bottom
+        ))
+    }
+
+    /// The terminal's size in a screen of this size, as if no keyboard were up: the area above the toolbar, inside the
+    /// margins.
     var terminalSize: CGSize {
-        GhosttyTerminalViewportCoordinator.normalized(
-            CGSize(width: screenSize.width, height: screenSize.height - restingBottomChromeHeight)
+        Self.terminalSize(
+            in: CGSize(width: screenSize.width, height: screenSize.height - restingBottomChromeHeight)
         )
     }
 }

@@ -69,6 +69,18 @@ final class GhosttyPhoneChromeLayoutTests: XCTestCase {
         XCTAssertEqual(layout.bottomPadding, 2)
     }
 
+    /// The terminal is measured inside its margins, above the toolbar and above the keyboard alike.
+    func testTheTerminalsSizeLeavesItsMargins() {
+        let layout = GhosttyPhoneChromeLayout(screenSize: CGSize(width: 440, height: 860))
+
+        XCTAssertEqual(layout.terminalSize.width, 440 - 16)
+        XCTAssertEqual(layout.terminalSize.height, 860 - layout.restingBottomChromeHeight - 8)
+        XCTAssertEqual(
+            GhosttyPhoneChromeLayout.terminalSize(in: CGSize(width: 440, height: 500)),
+            CGSize(width: 424, height: 492)
+        )
+    }
+
     func testKeyboardFrameInsideScreenIsVisible() {
         XCTAssertTrue(
             GhosttySoftwareKeyboardVisibility.isVisible(

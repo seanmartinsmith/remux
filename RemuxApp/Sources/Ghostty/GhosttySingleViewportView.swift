@@ -20,6 +20,8 @@ struct GhosttyCompositeViewportView: View {
     /// The terminal's size, which the area this view is given may be shorter than, as while the keyboard or the
     /// composer covers the bottom of the screen; nil to fill the area.
     var canvasSize: CGSize? = nil
+    /// The space kept between the area's edges and the canvas, in the terminal's background.
+    var margins = UIEdgeInsets.zero
     /// Whether a grid taller than the canvas makes the canvas as tall, so the keyboard's slide shows the rows about its
     /// cursor (`GhosttyTerminalRenderingModeling.slidesTallerGrid`); otherwise the canvas shows its top rows.
     var slidesTallerGrid = false
@@ -51,6 +53,7 @@ struct GhosttyCompositeViewportView: View {
             surfaceLookup: surfaceLookup,
             projection: projection,
             canvasSize: canvasSize,
+            margins: margins,
             slidesTallerGrid: slidesTallerGrid,
             onScrollBack: onScrollBack,
             onLiveRowsOffer: onLiveRowsOffer,
@@ -77,6 +80,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let surfaceLookup: GhosttyManagedSurfaceLookup
     let projection: GhosttyTerminalViewportPresentationProjection
     let canvasSize: CGSize?
+    let margins: UIEdgeInsets
     let slidesTallerGrid: Bool
     let onScrollBack: (() -> Void)?
     let onLiveRowsOffer: ((Bool) -> Void)?
@@ -106,6 +110,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     func updateUIView(_ host: GhosttyCompositeViewportHostView, context: Context) {
         host.backgroundColor = terminalTheme.terminalBackgroundUIColor
         host.canvasSize = canvasSize
+        host.margins = margins
         host.gridHeight = slidesTallerGrid ? Self.gridHeight(of: projection) : nil
         let view = host.viewport
         view.onScrollBack = onScrollBack
@@ -217,6 +222,13 @@ private final class GhosttyCompositeViewportHostView: UIView {
             setNeedsLayout()
         }
     }
+    /// The space kept between this view's edges and the viewport (`GhosttyCompositeViewportView.margins`).
+    var margins = UIEdgeInsets.zero {
+        didSet {
+            guard margins != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
     /// The height of a grid the canvas grows to when it is taller (`GhosttyCompositeViewportView.slidesTallerGrid`).
     var gridHeight: CGFloat? {
         didSet {
@@ -255,14 +267,35 @@ private final class GhosttyCompositeViewportHostView: UIView {
         layoutIfNeeded()
     }
 
+    /// This view's area inside the margins.
+    private var insetSize: CGSize {
+        CGSize(
+            width: max(bounds.width - margins.left - margins.right, 0),
+            height: max(bounds.height - margins.top - margins.bottom, 0)
+        )
+    }
+
+    /// A touch in the margins goes to the pane beside it, so a thumb can scroll from the screen's very edge. Taken a
+    /// margin's width inside the viewport, past the strip beside a grid narrower than it.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        let reach = viewport.frame.inset(by: margins)
+        guard hit === self, reach.width > 0, reach.height > 0 else { return hit }
+        let inside = CGPoint(
+            x: min(max(point.x, reach.minX), reach.maxX - 1),
+            y: min(max(point.y, reach.minY), reach.maxY - 1)
+        )
+        return viewport.hitTest(convert(inside, to: viewport), with: event) ?? hit
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        var size = canvasSize ?? bounds.size
+        var size = canvasSize ?? insetSize
         if let gridHeight, gridHeight > size.height { size.height = gridHeight }
         let pan = updateSlide(canvasHeight: size.height, reason: "layout")
-        viewport.frame = CGRect(origin: CGPoint(x: 0, y: -pan), size: size)
+        viewport.frame = CGRect(origin: CGPoint(x: margins.left, y: margins.top - pan), size: size)
         // The input surface only moves the canvas while the area covers part of it.
-        let isCovered = bounds.height < size.height
+        let isCovered = insetSize.height < size.height
         if isCovered != (viewport.onSlideInputChange != nil) {
             viewport.onSlideInputChange = isCovered ? { [weak self] in self?.followSlideInputs() } : nil
         }
@@ -282,11 +315,11 @@ private final class GhosttyCompositeViewportHostView: UIView {
                 delay: 0,
                 options: [.beginFromCurrentState, .curveEaseInOut]
             ) {
-                self.viewport.frame.origin.y = -pan
+                self.viewport.frame.origin.y = self.margins.top - pan
             }
         } else {
             UIView.performWithoutAnimation {
-                viewport.frame.origin.y = -pan
+                viewport.frame.origin.y = margins.top - pan
             }
         }
     }
@@ -296,7 +329,7 @@ private final class GhosttyCompositeViewportHostView: UIView {
 
     private func updateSlide(canvasHeight: CGFloat, reason: String) -> CGFloat {
         let scale = max(window?.screen.scale ?? traitCollection.displayScale, 1)
-        let inputs = viewport.keyboardSlideInputs(areaHeight: bounds.height, canvasHeight: canvasHeight, scale: scale)
+        let inputs = viewport.keyboardSlideInputs(areaHeight: insetSize.height, canvasHeight: canvasHeight, scale: scale)
         let previousPan = slide?.pan
         let next = GhosttyKeyboardSlide.next(after: slide, inputs: inputs)
         slide = next
