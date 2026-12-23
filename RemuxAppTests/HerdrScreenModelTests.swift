@@ -5102,13 +5102,15 @@ final class HerdrScreenModelTests: XCTestCase {
         container.scrollViewDidEndDragging(physics, willDecelerate: false)
         // UIKit still reports the touch tracking inside scrollViewDidEndDragging, so the re-centre waits a turn.
         XCTAssertEqual(physics.contentOffset.y, centre + 240, accuracy: 0.5, "it re-centred while the touch was tracked")
+        // A program's text comes to rest on its nearest stop as the finger lets go, which may take a step back.
+        let sent = deltas.count
         let turned = expectation(description: "the main queue turned")
         DispatchQueue.main.async { turned.fulfill() }
         await fulfillment(of: [turned], timeout: 2)
 
         XCTAssertEqual(physics.contentOffset.y, centre, accuracy: 0.5, "the hidden scroll view stayed off its centre")
         XCTAssertFalse(deltas.isEmpty, "the drag sent nothing")
-        XCTAssertFalse(deltas.contains { $0 > 0 }, "a step was sent against the drag")
+        XCTAssertEqual(deltas.count, sent, "the re-centring sent a step")
         container.detachCurrentSurfaceForRemoval()
     }
 
@@ -5143,7 +5145,7 @@ final class HerdrScreenModelTests: XCTestCase {
         }
     }
 
-    /// A hard flick's opening burst sends a program at most two mouse reports, where Herdr's history takes a dozen
+    /// A hard flick's opening burst comes to a few mouse reports for a program, where Herdr's history takes a dozen
     /// steps or more: a history step is one line, and Herdr draws at its own rate however many come, while a report
     /// moves the program several rows and makes it repaint.
     func testAFlickSendsAProgramFarFewerReportsThanHistoryTakesSteps() async throws {
@@ -5155,7 +5157,7 @@ final class HerdrScreenModelTests: XCTestCase {
                 surface: surface,
                 displayScale: 3,
                 submitRouteForwardedMouseScroll: { _, event in
-                    sent += event.deltaY
+                    sent += abs(event.deltaY)
                     return .sent
                 },
                 submitRouteForwardedMousePosition: { _, _, _ in .sent }
@@ -5164,25 +5166,25 @@ final class HerdrScreenModelTests: XCTestCase {
             container.scrollViewWillBeginDragging(physics)
             physics.contentOffset.y -= 4_000
             container.scrollViewDidEndDragging(physics, willDecelerate: false)
-            steps[route] = abs(sent) / rowPixels
+            steps[route] = sent / rowPixels
             container.detachCurrentSurfaceForRemoval()
         }
         let history = try XCTUnwrap(steps[.remoteHistory])
         let program = try XCTUnwrap(steps[.mouseReport])
         XCTAssertGreaterThan(program, 0, "the flick sent no reports to the program")
-        // The burst's 1.6 reports, and the half report every drag starts with.
-        XCTAssertEqual(program, 2.1, accuracy: 0.1)
+        // Three jumps keep ahead of the burst's 9.6 rows. It rests on the twelfth, a jump back, and that turn takes two.
+        XCTAssertEqual(program, 5, accuracy: 0.1)
         XCTAssertGreaterThan(history, 12)
     }
 
     /// A program that reads the mouse moves several rows for each report, so a report goes out for every sixth row of
-    /// finger travel, the first halfway to the sixth. On the other routes a tick is a row, and goes out for each.
-    func testAMouseReportStandsForSixRowsOfTravelAndTheFirstForHalf() async throws {
-        let ticksAfterThreeAndSixRows: [(GhosttySurfaceScrollRoute, [Double])] = [
-            (.mouseReport, [1, 1.5]),
-            (.altScreenCursor, [3, 6]),
+    /// finger travel, three rows ahead of the finger. On the other routes a tick is a row, and goes out for each.
+    func testAMouseReportStandsForSixRowsOfTravelAndGoesOutAhead() async throws {
+        let ticksAfterTwoAndAHalfAndFiveRows: [(GhosttySurfaceScrollRoute, [Double])] = [
+            (.mouseReport, [1, 2]),
+            (.altScreenCursor, [2.5, 5]),
         ]
-        for (route, expected) in ticksAfterThreeAndSixRows {
+        for (route, expected) in ticksAfterTwoAndAHalfAndFiveRows {
             let (container, physics, surface) = try await mouseReportContainer(displayScale: 3, route: route)
             var sent = 0.0
             _ = container.update(
@@ -5200,8 +5202,8 @@ final class HerdrScreenModelTests: XCTestCase {
             container.scrollViewWillBeginDragging(physics)
             for ticks in expected {
                 // Slow enough for the gesture's budget and its speed gain, whatever the route.
-                for _ in 0..<12 {
-                    try await Task.sleep(for: .milliseconds(20))
+                for _ in 0..<10 {
+                    try await Task.sleep(for: .milliseconds(10))
                     physics.contentOffset.y -= row / 4
                 }
                 XCTAssertEqual(sent / cellPixels, ticks, accuracy: 0.1, "\(route)")

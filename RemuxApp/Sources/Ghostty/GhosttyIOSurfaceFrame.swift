@@ -170,7 +170,7 @@ struct GhosttyIOSurfaceFrame: Sendable {
         CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)
     )
 
-    private static func iosurface(from layer: CALayer) -> IOSurface? {
+    static func iosurface(from layer: CALayer) -> IOSurface? {
         guard let contents = layer.contents else { return nil }
         let value = contents as CFTypeRef
         guard CFGetTypeID(value) == IOSurfaceGetTypeID() else { return nil }

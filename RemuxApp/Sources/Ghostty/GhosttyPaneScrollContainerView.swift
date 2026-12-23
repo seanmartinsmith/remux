@@ -170,15 +170,12 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private static let maxAltScreenTicksPerSecond: Double = 150
     private static let maxRemoteHistoryTicksPerSecond: Double = 180
 
-    /// The rows of finger travel that send one mouse report. A program moves several rows for each report, so at one
-    /// report per row the text outruns the finger; at one for every sixth it stays with a finger on a program that
-    /// moves six.
-    private static let rowsPerMouseReport: Double = 6
-    /// The rows of travel that send one tick on the gesture's route.
-    private var physicsRowsPerTick: Double = 1
-    /// Travel added to a gesture's first move, in points: half a tick's, so the text steps as the finger is halfway to
-    /// the next step, and is never more than half a step from it.
-    private var physicsLead: Double = 0
+    /// On the mouse-report route a program moves several rows for each report. This decides when reports go out, and
+    /// shows the text with the finger between the program's jumps.
+    private let stepScrollView = GhosttyStepScrollView()
+    /// The speed of a mouse-report scroll, in rows a second, smoothed.
+    private var stepScrollVelocity: Double = 0
+    private var stepScrollMovedAt: TimeInterval?
 
     /// When this view last forwarded a scroll. A server's history position that
     /// changes soon after shows the scroll indicator; one that moves with new
@@ -223,8 +220,9 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         self.submitRouteForwardedMouseScroll = submitRouteForwardedMouseScroll
         self.submitRouteForwardedMousePosition = submitRouteForwardedMousePosition
         // A gesture's travel is scaled by the display scale it began with.
-        if didChangeScale, isPhysicsGestureActive {
-            haltPhysicsScroll()
+        if didChangeScale {
+            stepScrollView.cancel()
+            if isPhysicsGestureActive { haltPhysicsScroll() }
         }
 
         var needsLayout = didChangeScale
@@ -232,6 +230,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             GhosttyRuntimeTrace.diagnostics(
                 "scroll.update attach old=\(ghosttyDiagnosticShortID(self.surface?.id)) new=\(ghosttyDiagnosticShortID(surface.id)) bounds=\(ghosttyDiagnosticRect(bounds)) surface={\(surface.diagnosticSummary())}"
             )
+            stepScrollView.cancel()
             haltPhysicsScroll()
             self.surface?.onScrollStateChange = nil
             self.surface?.onStopScrolling = nil
@@ -291,6 +290,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         // The pane's frames are cell geometry and never animate, even in a layout pass that
         // runs inside another animation.
         UIView.performWithoutAnimation {
+            if scrollView.frame.size != bounds.size { stepScrollView.cancel() }
             scrollView.frame = bounds
             physicsScrollView.frame = bounds
             rendererRecoveryImageView.frame = bounds
@@ -302,6 +302,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     func detachSurfaceIfNeeded(_ surface: GhosttyManagedSurface) {
         guard self.surface === surface else { return }
+        stepScrollView.cancel()
         haltPhysicsScroll()
         surface.onScrollStateChange = nil
         surface.onStopScrolling = nil
@@ -387,6 +388,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if scrollView === physicsScrollView {
             if !decelerate {
+                landStepScroll(velocity: 0)
                 endPhysicsGesture(phase: .ended)
             }
             return
@@ -407,6 +409,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
             if physicsScrollView.isTracking {
                 lastMomentumCatchAt = CACurrentMediaTime()
             }
+            landStepScroll(velocity: 0)
             endPhysicsGesture(phase: .ended)
             return
         }
@@ -461,6 +464,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         // touches on the container while driving the scroll view's
         // native deceleration.
         addGestureRecognizer(physicsScrollView.panGestureRecognizer)
+        addSubview(stepScrollView)
 
         rendererRecoveryImageView.backgroundColor = .clear
         rendererRecoveryImageView.contentMode = .scaleToFill
@@ -496,6 +500,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         scrollView.isScrollEnabled = usesNativeViewportScroll
         scrollView.showsVerticalScrollIndicator = usesNativeViewportScroll || route == .remoteHistory
         physicsScrollView.panGestureRecognizer.isEnabled = !usesNativeViewportScroll
+        if didChangeRoute { stepScrollView.cancel() }
         if usesNativeViewportScroll {
             haltPhysicsScroll()
         } else if didChangeRoute {
@@ -646,6 +651,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private func stopScrolling() {
         let isViewportMoving = isActiveViewportScrollInteraction
         let isPhysicsMoving = isPhysicsGestureActive || physicsScrollView.isTracking || physicsScrollView.isDecelerating
+        stepScrollView.cancel()
         guard isViewportMoving || isPhysicsMoving else { return }
         GhosttyRuntimeTrace.diagnostics(
             "scroll.stop surface=\(ghosttyDiagnosticShortID(surface?.id)) viewportMoving=\(isViewportMoving) viewportDecelerating=\(scrollView.isDecelerating) physicsMoving=\(isPhysicsMoving)"
@@ -812,9 +818,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         case .remoteHistory: Self.maxRemoteHistoryTicksPerSecond
         case .mouseReport, .viewport: Self.maxMouseReportTicksPerSecond
         }
-        physicsRowsPerTick = surface.scrollRoute == .mouseReport ? Self.rowsPerMouseReport : 1
-        physicsLead = physicsRowsPerTick > 1 ? physicsRowsPerTick * cellHeightPoints / 2 : 0
-        let budgetUnitsPerSecond = ticksPerSecond * physicsRowsPerTick * cellHeightPoints
+        let rowsPerTick = surface.scrollRoute == .mouseReport ? Double(GhosttyStepScrollView.rowsPerReport) : 1
+        let budgetUnitsPerSecond = ticksPerSecond * rowsPerTick * cellHeightPoints
         GhosttyRuntimeTrace.diagnostics(
             "scroll.physics budget cellPts=\(cellHeightPoints) scale=\(displayScale) unitsPerSec=\(budgetUnitsPerSecond)"
         )
@@ -824,6 +829,16 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         physicsPeakMultiplier = 1
         physicsReportedOffsetY = physicsScrollView.contentOffset.y
         isPhysicsGestureActive = true
+
+        stepScrollVelocity = 0
+        stepScrollMovedAt = nil
+        if surface.scrollRoute == .mouseReport, let layer = GhosttyIOSurfaceFrame.rendererLayer(in: surface.view.layer) {
+            stepScrollView.grab(
+                layer: layer,
+                cellPixels: Int(surface.controlSurface.currentSize().cell_height_px),
+                displayScale: displayScale
+            )
+        }
     }
 
     /// Convert the offset delta since the last callback into the same
@@ -837,6 +852,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         guard let surface, surface.scrollRoute != .viewport,
               let submitRouteForwardedMouseScroll
         else {
+            stepScrollView.cancel()
             haltPhysicsScroll()
             return
         }
@@ -850,6 +866,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         let delta = Double(reported - offsetY)
         let now = CACurrentMediaTime()
 
+        if surface.scrollRoute == .mouseReport {
+            moveStepScroll(by: delta, on: surface, at: now)
+            return
+        }
+
         // While decelerating (finger up), stop once the coast falls
         // below the cell-quantization floor: the remaining tail would
         // emit isolated whole-cell ticks hundreds of milliseconds
@@ -858,7 +879,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
            physicsTailCutoff.shouldStop(
                delta: delta,
                at: now,
-               cellHeightPoints: Double(max(cellHeight(for: surface), 1)) * physicsRowsPerTick
+               cellHeightPoints: Double(max(cellHeight(for: surface), 1))
            ) {
             GhosttyRuntimeTrace.diagnostics(
                 "scroll.physics tailCutoff surface=\(ghosttyDiagnosticShortID(surface.id))"
@@ -871,18 +892,15 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
 
         // Velocity acceleration before the budget, so the per-route
-        // tick cap bounds the effective output. It gives reach to ticks of
-        // one row; ticks of several rows have it.
-        let multiplier = physicsRowsPerTick > 1 ? 1 : physicsVelocityGain.multiplier(delta: delta, at: now)
+        // tick cap bounds the effective output.
+        let multiplier = physicsVelocityGain.multiplier(delta: delta, at: now)
         physicsPeakMultiplier = max(physicsPeakMultiplier, multiplier)
         let accelerated = delta * multiplier
         let budgeted = physicsDeltaBudget.clamp(accelerated, at: now)
         guard budgeted != 0 else { return }
-        let travel = budgeted + (budgeted < 0 ? -physicsLead : physicsLead)
-        physicsLead = 0
 
         let events = physicsForwardingGesture.events(
-            forTranslation: CGPoint(x: 0, y: travel / physicsRowsPerTick),
+            forTranslation: CGPoint(x: 0, y: budgeted),
             phase: .changed
         )
         for event in events {
@@ -892,6 +910,42 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         // A positive translation scrolls up, toward older content, whether the server scrolls the pane's history or
         // the program scrolls its own.
         if budgeted > 0, !events.isEmpty { onScrollBack?() }
+    }
+
+    /// Moves a program's text with the finger, or with the coast it left, up to the cap on reports.
+    private func moveStepScroll(by delta: Double, on surface: GhosttyManagedSurface, at now: TimeInterval) {
+        let cellHeightPoints = Double(max(cellHeight(for: surface), 1))
+        let rows = physicsDeltaBudget.clamp(delta, at: now) / cellHeightPoints
+        if let stepScrollMovedAt, now > stepScrollMovedAt {
+            stepScrollVelocity = stepScrollVelocity * 0.7 + rows / (now - stepScrollMovedAt) * 0.3
+        }
+        stepScrollMovedAt = now
+        sendStepScrollReports(stepScrollView.move(by: rows), on: surface)
+        if delta > 0 { onScrollBack?() }
+
+        if physicsScrollView.isDecelerating, stepScrollView.shouldLand(velocity: stepScrollVelocity) {
+            landStepScroll(velocity: stepScrollVelocity)
+            haltPhysicsScroll()
+        }
+    }
+
+    /// Brings a program's text to rest where the program can have it.
+    private func landStepScroll(velocity: Double) {
+        guard isPhysicsGestureActive, let surface, surface.scrollRoute == .mouseReport else { return }
+        sendStepScrollReports(stepScrollView.land(velocity: velocity), on: surface)
+    }
+
+    /// The terminal sends a report for each row of travel it is given.
+    private func sendStepScrollReports(_ reports: Int, on surface: GhosttyManagedSurface) {
+        guard reports != 0, let submitRouteForwardedMouseScroll else { return }
+        let events = physicsForwardingGesture.events(
+            forTranslation: CGPoint(x: 0, y: CGFloat(reports) * cellHeight(for: surface)),
+            phase: .changed
+        )
+        for event in events {
+            _ = submitRouteForwardedMouseScroll(surface.id, event)
+        }
+        lastForwardedScrollAt = CACurrentMediaTime()
     }
 
     private func endPhysicsGesture(phase: GhosttySurfacePanGesture.Phase) {
