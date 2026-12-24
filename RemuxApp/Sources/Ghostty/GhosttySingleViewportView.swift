@@ -225,8 +225,8 @@ private final class GhosttyCompositeViewportHostView: UIView {
     /// Over the margins too, where a swipe from the edge of a phone held upright starts.
     private(set) lazy var backSwipe: TerminalBackSwipeInteraction = {
         let swipe = TerminalBackSwipeInteraction(view: self) { [weak self] point in
-            guard let self else { return nil }
-            return viewport.surfaceID(at: convert(point, to: viewport))
+            guard let self, let inside = pointInViewport(beside: point) else { return nil }
+            return viewport.surfaceID(at: inside)
         }
         swipe.windowSwipe = viewport.panRecognizer
         swipe.onNoWayBack = { [weak self] in self?.viewport.swipeToPreviousWindow() }
@@ -291,17 +291,22 @@ private final class GhosttyCompositeViewportHostView: UIView {
         )
     }
 
-    /// A touch in the margins goes to the pane beside it, so a thumb can scroll from the screen's very edge. Taken a
-    /// margin's width inside the viewport, past the strip beside a grid narrower than it.
+    /// A touch in the margins goes to the pane beside it, so a thumb can scroll from the screen's very edge.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
+        guard hit === self, let inside = pointInViewport(beside: point) else { return hit }
+        return viewport.hitTest(inside, with: event) ?? hit
+    }
+
+    /// Taken a margin's width inside the viewport, past the strip beside a grid narrower than it.
+    private func pointInViewport(beside point: CGPoint) -> CGPoint? {
         let reach = viewport.frame.inset(by: margins)
-        guard hit === self, reach.width > 0, reach.height > 0 else { return hit }
+        guard reach.width > 0, reach.height > 0 else { return nil }
         let inside = CGPoint(
             x: min(max(point.x, reach.minX), reach.maxX - 1),
             y: min(max(point.y, reach.minY), reach.maxY - 1)
         )
-        return viewport.hitTest(convert(inside, to: viewport), with: event) ?? hit
+        return convert(inside, to: viewport)
     }
 
     override func layoutSubviews() {
@@ -1544,13 +1549,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         return containersBySurfaceID[surfaceID]
     }
 
-    /// The surface beside `point`, which may be in the margin.
     func surfaceID(at point: CGPoint) -> UUID? {
-        let reach = bounds.insetBy(dx: 1, dy: 1)
-        return visibleSurface(at: CGPoint(
-            x: min(max(point.x, reach.minX), reach.maxX),
-            y: min(max(point.y, reach.minY), reach.maxY)
-        ))?.0
+        visibleSurface(at: point)?.0
     }
 
     /// The surface a touch at `point` reaches: while the backend shows a popup, only the popup's, on its cells.
