@@ -486,6 +486,33 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         XCTAssertTrue(view.isHidden)
     }
 
+    /// A picture may be copied while the terminal draws the next one over it. The mixture fits nothing; the text goes on with
+    /// the pictures after it. Another text that stays is taken up.
+    func testAPictureHalfDrawnOverDoesntEndTheSliding() async throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50, height: 40)
+        let view = grabbed(layer)
+        _ = view.move(by: 0.5, left: 40)
+        layer.contents = try picture(top: 37, height: 40)
+        _ = view.move(by: 5, left: 35)
+        let mixture = try picture(top: 33, height: 40)
+        let other = try picture(top: 700, height: 40)
+        for row in stride(from: 0, to: 40, by: 1) where row % 4 != 0 {
+            let at = row * Self.cell * mixture.bytesPerRow
+            (mixture.baseAddress + at).copyMemory(from: other.baseAddress + at, byteCount: Self.cell * mixture.bytesPerRow)
+        }
+        layer.contents = mixture
+        XCTAssertFalse(view.isHidden, "the mixture ended the sliding")
+        layer.contents = try picture(top: 32, height: 40)
+        XCTAssertLessThan(try abs(shown(by: view, on: 32) - 5.5), 5.6, "it lost its place")
+        XCTAssertGreaterThan(view.layer.sublayers?.count ?? 0, 2, "it started over")
+
+        layer.contents = other
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(view.layer.sublayers?.count, 1, "the other text wasn't taken up")
+        view.cancel()
+    }
+
     /// The first jump of a scroll may come after the finger has gone some rows: the text sets out from where it was.
     func testAFirstJumpThatComesLateDoesntShowAtOnce() throws {
         let layer = CALayer()

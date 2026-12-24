@@ -16,6 +16,8 @@ final class GhosttyStepScrollView: UIView {
     /// The rows a program is taken to move for a wheel report.
     static let rowsPerReport = 6
     private static let keptPictures = 6
+    /// How long the text goes on without a picture that can be laid beside the last one before it is given up.
+    private static let doubtTime: TimeInterval = 0.1
     /// The most rows a program is taken to lay over either end of its text.
     private static let overlaidRows = 2
     /// How fast a wait for a late jump is made up, as a time constant: soon under a finger, evenly in a coast.
@@ -46,6 +48,8 @@ final class GhosttyStepScrollView: UIView {
     private var lastShown: Double = 0
     private var lastTick: TimeInterval = 0
     private var isCoasting = false
+    /// Since when the terminal's pictures have nothing in common with the last one kept.
+    private var doubtedSince: TimeInterval?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -119,6 +123,7 @@ final class GhosttyStepScrollView: UIView {
         isHidden = true
         scroll.restart()
         (late, lastWanted, lastAvailable, lastShown) = (0, 0, 0, 0)
+        doubtedSince = nil
     }
 
     // MARK: Pictures
@@ -149,9 +154,19 @@ final class GhosttyStepScrollView: UIView {
             region = region.map { scrollingRows($0, after: shift) } ?? shift.region
             scroll.arrive(shift.rows, at: CACurrentMediaTime())
             add(copy, rows, at: scroll.arrived)
+            doubtedSince = nil
         } else if isAnotherText(rows, than: last.rows) {
+            // When pictures come quickly the terminal may be drawing the next one over this one while it is copied. Such
+            // a mixture fits nothing, but the picture after it does.
+            let now = CACurrentMediaTime()
+            guard let doubtedSince else {
+                doubtedSince = now
+                return
+            }
+            guard now - doubtedSince > Self.doubtTime else { return }
             restart(with: copy, rows)
         } else {
+            doubtedSince = nil
             pictures.removeLast().layer.removeFromSuperlayer()
             add(copy, rows, at: last.place)
         }
@@ -190,6 +205,7 @@ final class GhosttyStepScrollView: UIView {
         let isLanding = scroll.landing != nil
         scroll.restart()
         (late, lastWanted, lastAvailable, lastShown) = (0, 0, 0, 0)
+        doubtedSince = nil
         if isLanding { return cancel() }
         add(surface, rows, at: 0)
     }
@@ -328,8 +344,10 @@ final class GhosttyStepScrollView: UIView {
     @objc
     private func tick() {
         let now = CACurrentMediaTime()
+        // No picture came after the one in doubt, so that one is what the terminal shows.
+        if let doubtedSince, now - doubtedSince > Self.doubtTime { takePicture() }
         show()
-        guard scroll.isAtRest(at: now), abs(late) < 0.02 else { return }
+        guard doubtedSince == nil, scroll.isAtRest(at: now), abs(late) < 0.02 else { return }
         cancel()
     }
 }
