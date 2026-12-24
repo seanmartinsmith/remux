@@ -14,8 +14,11 @@ final class GhosttyStepScrollView: UIView {
     /// The rows a program is taken to move for a wheel report.
     static let rowsPerReport = 6
     private static let keptPictures = 6
-    /// How fast a wait for a late jump is made up, as a time constant.
+    /// The most rows a program is taken to lay over either end of its text.
+    private static let overlaidRows = 2
+    /// How fast a wait for a late jump is made up, as a time constant: soon under a finger, evenly in a coast.
     private static let catchUpTime: Double = 0.1
+    private static let coastCatchUpTime: Double = 0.25
 
     private struct Picture {
         let surface: IOSurfaceRef
@@ -38,7 +41,9 @@ final class GhosttyStepScrollView: UIView {
     private var late: Double = 0
     private var lastWanted: Double = 0
     private var lastAvailable: Double = 0
+    private var lastShown: Double = 0
     private var lastTick: TimeInterval = 0
+    private var isCoasting = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -57,6 +62,7 @@ final class GhosttyStepScrollView: UIView {
     /// A finger starts to scroll the program `layer` shows; one that catches text still coming to rest goes on from
     /// where it is.
     func grab(layer: CALayer, cellPixels: Int, displayScale: CGFloat) {
+        isCoasting = false
         if rendererLayer === layer, self.cellPixels == cellPixels, self.displayScale == displayScale {
             return scroll.grab(at: CACurrentMediaTime())
         }
@@ -76,10 +82,11 @@ final class GhosttyStepScrollView: UIView {
         }
     }
 
-    /// The finger or its coast moved the text by `rows`, toward older content if positive. The result is the wheel
-    /// reports to send.
-    func move(by rows: Double) -> Int {
-        let reports = scroll.move(by: rows, at: CACurrentMediaTime())
+    /// The finger or its coast moved the text by `rows`, toward older content if positive; `left` is the way a coast still
+    /// has to go. The result is the wheel reports to send.
+    func move(by rows: Double, left: Double? = nil) -> Int {
+        isCoasting = left != nil
+        let reports = scroll.move(by: rows, left: left, at: CACurrentMediaTime())
         show()
         ensureDisplayLink()
         return reports
@@ -108,7 +115,7 @@ final class GhosttyStepScrollView: UIView {
         region = nil
         isHidden = true
         scroll.restart()
-        (late, lastWanted, lastAvailable) = (0, 0, 0)
+        (late, lastWanted, lastAvailable, lastShown) = (0, 0, 0, 0)
     }
 
     // MARK: Pictures
@@ -118,6 +125,9 @@ final class GhosttyStepScrollView: UIView {
         let started = GhosttyRuntimeTrace.perfEnabled ? CACurrentMediaTime() : 0
         guard let copy = copy(of: source), let rows = GhosttyTerminalRowHashes.rows(of: copy, cellPixels: cellPixels)
         else { return cancel() }
+        // The most a picture may move and still share half of its rows with the last one. In a pane too low for that the
+        // text can't be followed anyway, and the program still has to get its reports.
+        scroll.mostOutstanding = min(max(rows.count / 2, 2 * Self.rowsPerReport), GhosttyStepScroll.mostOutstanding)
         guard let last = pictures.last else { return add(copy, rows, at: scroll.arrived) }
         guard rows.count == last.rows.count, IOSurfaceGetWidth(copy) == IOSurfaceGetWidth(last.surface) else {
             // The terminal changed its size: what was here before it can't be laid beside it.
@@ -133,9 +143,7 @@ final class GhosttyStepScrollView: UIView {
             blank: GhosttyTerminalRowHashes.blank(in: rows)
         )
         if let shift, continuesRegion(shift) {
-            region = region.map {
-                min($0.lowerBound, shift.region.lowerBound) ..< max($0.upperBound, shift.region.upperBound)
-            } ?? shift.region
+            region = region.map { scrollingRows($0, after: shift) } ?? shift.region
             scroll.arrive(shift.rows, at: CACurrentMediaTime())
             add(copy, rows, at: scroll.arrived)
         } else if isAnotherText(rows, than: last.rows) {
@@ -156,6 +164,16 @@ final class GhosttyStepScrollView: UIView {
         return shift.region.clamped(to: region).count * 2 > region.count
     }
 
+    /// The rows that scroll, after one more move. A row at the edge that didn't go along isn't text: once its text leaves
+    /// its end, Claude Code lays the last prompt over the top row and a button over the bottom one. Slid along with the
+    /// text they would show up in the middle of it. A move that left out more than that had rows change on their own.
+    private func scrollingRows(_ region: Range<Int>, after shift: GhosttyRowShift) -> Range<Int> {
+        let moved = shift.region
+        let top = moved.lowerBound - region.lowerBound <= Self.overlaidRows ? moved.lowerBound : region.lowerBound
+        let bottom = region.upperBound - moved.upperBound <= Self.overlaidRows ? moved.upperBound : region.upperBound
+        return top ..< bottom
+    }
+
     /// Whether most of the rows that scroll hold something else now: new output, or another screen.
     private func isAnotherText(_ rows: [UInt64], than last: [UInt64]) -> Bool {
         guard let region else { return false }
@@ -168,7 +186,7 @@ final class GhosttyStepScrollView: UIView {
         isHidden = true
         let isLanding = scroll.landing != nil
         scroll.restart()
-        (late, lastWanted, lastAvailable) = (0, 0, 0)
+        (late, lastWanted, lastAvailable, lastShown) = (0, 0, 0, 0)
         if isLanding { return cancel() }
         add(surface, rows, at: 0)
     }
@@ -186,7 +204,27 @@ final class GhosttyStepScrollView: UIView {
         picture.isOpaque = true
         withoutAnimation { layer.addSublayer(picture) }
         pictures.append(Picture(surface: surface, rows: rows, place: place, layer: picture))
-        if pictures.count > Self.keptPictures { pictures.removeFirst().layer.removeFromSuperlayer() }
+        if pictures.count > Self.keptPictures { pictures.remove(at: spare()).layer.removeFromSuperlayer() }
+    }
+
+    /// The picture the text shown needs least. What it has left behind goes first, but for the nearest, which still has
+    /// some of it, and then what lies past the newest. Between those two the one goes whose neighbours are the closest,
+    /// so the rest still overlap.
+    private func spare() -> Int {
+        let newest = pictures[pictures.count - 1].place
+        let ahead = Double(newest) - lastShown
+        let others = pictures.indices.dropLast()
+        func distance(_ index: Int) -> Double { abs(Double(pictures[index].place) - lastShown) }
+        let behind = others.filter { (Double(pictures[$0].place) - lastShown) * ahead <= 0 }
+        if behind.count > 1, let furthest = behind.max(by: { distance($0) < distance($1) }) { return furthest }
+        let places = pictures.map(\.place).sorted()
+        func gap(without index: Int) -> Int {
+            let place = pictures[index].place
+            if Double(place - newest) * ahead >= 0 { return 0 }
+            let at = places.firstIndex(of: place) ?? 0
+            return at > 0 && at + 1 < places.count ? places[at + 1] - places[at - 1] : 0
+        }
+        return others.filter { !behind.contains($0) }.min { gap(without: $0) < gap(without: $1) } ?? 0
     }
 
     /// Metal draws over a picture it published once it has gone round its few frames, so keeping it takes a copy.
@@ -226,13 +264,14 @@ final class GhosttyStepScrollView: UIView {
         let wanted = scroll.position(at: now)
         let available = min(max(wanted, Double(places.min() ?? 0)), Double(places.max() ?? 0))
         // A jump that came late lets the text go further at once than the finger went: that is made up over a moment.
-        late *= exp(-elapsed / Self.catchUpTime)
+        late *= exp(-elapsed / (isCoasting ? Self.coastCatchUpTime : Self.catchUpTime))
         let gained = available - lastAvailable
         let ahead = gained - (wanted - lastWanted)
         if gained * ahead > 0 { late += abs(ahead) < abs(gained) ? ahead : gained }
         lastWanted = wanted
         lastAvailable = available
         let shown = available - late
+        lastShown = shown
 
         guard let region, let newest = pictures.last else { return }
         let cell = CGFloat(cellPixels) / displayScale

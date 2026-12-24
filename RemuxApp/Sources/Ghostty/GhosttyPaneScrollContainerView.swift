@@ -173,9 +173,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// On the mouse-report route a program moves several rows for each report. This decides when reports go out, and
     /// shows the text with the finger between the program's jumps.
     private let stepScrollView = GhosttyStepScrollView()
-    /// The speed of a mouse-report scroll, in rows a second, smoothed.
-    private var stepScrollVelocity: Double = 0
-    private var stepScrollMovedAt: TimeInterval?
+    /// Where the coast the finger left comes to rest, as the physics view's offset.
+    private var coastEndY: CGFloat?
 
     /// When this view last forwarded a scroll. A server's history position that
     /// changes soon after shows the scroll indicator; one that moves with new
@@ -383,6 +382,15 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         else { return surface.scrollViewportToBottom() }
         isReturningToLiveRows = true
         scrollView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+    }
+
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard scrollView === physicsScrollView else { return }
+        coastEndY = targetContentOffset.pointee.y
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -830,8 +838,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         physicsReportedOffsetY = physicsScrollView.contentOffset.y
         isPhysicsGestureActive = true
 
-        stepScrollVelocity = 0
-        stepScrollMovedAt = nil
+        coastEndY = nil
         if surface.scrollRoute == .mouseReport { grabStepScroll(on: surface) }
     }
 
@@ -921,15 +928,18 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         if !stepScrollView.isActive { grabStepScroll(on: surface) }
         let cellHeightPoints = Double(max(cellHeight(for: surface), 1))
         let rows = physicsDeltaBudget.clamp(delta, at: now) / cellHeightPoints
-        if let stepScrollMovedAt, now > stepScrollMovedAt {
-            stepScrollVelocity = stepScrollVelocity * 0.7 + rows / (now - stepScrollMovedAt) * 0.3
-        }
-        stepScrollMovedAt = now
-        sendStepScrollReports(stepScrollView.move(by: rows), on: surface)
+        // UIKit says how far the coast goes. Its speed can't be told from the movements: the finger of a quick flick is gone
+        // before the first one.
+        let left = physicsScrollView.isDecelerating
+            ? coastEndY.map { Double(physicsScrollView.contentOffset.y - $0) / cellHeightPoints }
+            : nil
+        sendStepScrollReports(stepScrollView.move(by: rows, left: left), on: surface)
         if delta > 0 { onScrollBack?() }
 
-        if physicsScrollView.isDecelerating, stepScrollView.shouldLand(velocity: stepScrollVelocity) {
-            landStepScroll(velocity: stepScrollVelocity)
+        if let left {
+            let velocity = left / GhosttyStepScroll.coastTime
+            guard stepScrollView.shouldLand(velocity: velocity) else { return }
+            landStepScroll(velocity: velocity)
             haltPhysicsScroll()
         }
     }

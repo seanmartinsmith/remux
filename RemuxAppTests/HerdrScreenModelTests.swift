@@ -5172,8 +5172,8 @@ final class HerdrScreenModelTests: XCTestCase {
         let history = try XCTUnwrap(steps[.remoteHistory])
         let program = try XCTUnwrap(steps[.mouseReport])
         XCTAssertGreaterThan(program, 0, "the flick sent no reports to the program")
-        // Three jumps keep ahead of the burst's 9.6 rows. It rests on the twelfth, a jump back, and that turn takes two.
-        XCTAssertEqual(program, 5, accuracy: 0.1)
+        // The burst is 9.6 rows, and the text rests on the twelfth: a pane this low is never asked for more at once.
+        XCTAssertEqual(program, 2, accuracy: 0.1)
         XCTAssertGreaterThan(history, 12)
     }
 

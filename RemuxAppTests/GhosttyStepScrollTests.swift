@@ -183,6 +183,51 @@ final class GhosttyStepScrollTests: XCTestCase {
         }
     }
 
+    /// A thumb's flick is over before the scroll view moves for the first time, so all of its way is coast. It was taken
+    /// for a finger that had stopped, and the text went back to where it came from. The first move and the way left are
+    /// those of flicks of 45 to 90 points in the simulator, and shorter ones.
+    func testAFlickThatIsGoneBeforeItsFirstMoveCoastsAllItsWay() {
+        let flicks = [(1.31, 38.8), (-0.42, -28.5), (2.06, 40.0), (1.1, 6.5), (-1.2, -2.0)]
+        for (first, way) in flicks {
+            let direction = first.sign == .plus ? 1 : -1
+            var program = Program()
+            var scroll = GhosttyStepScroll(rowsPerReport: 6)
+            var answers: [(at: TimeInterval, rows: Int)] = []
+            var left = way
+            var now = 0.0
+            var shown = 0.0
+            var isFirst = true
+            while now < 6 {
+                while let next = answers.first, next.at <= now {
+                    scroll.arrive(next.rows, at: now)
+                    answers.removeFirst()
+                }
+                if scroll.landing == nil {
+                    let rows = isFirst ? first : left * (1 - exp(-1.0 / 120 / GhosttyStepScroll.coastTime))
+                    if !isFirst { left -= rows }
+                    isFirst = false
+                    var reports = scroll.move(by: rows, left: left, at: now)
+                    let velocity = left / GhosttyStepScroll.coastTime
+                    if scroll.shouldLand(velocity: velocity) { reports += scroll.land(velocity: velocity, at: now) }
+                    XCTAssertGreaterThanOrEqual(reports * direction, 0, "it took a report back in the flick of \(first)")
+                    if reports != 0 { answers.append((now + 0.06, program.rows(for: reports, at: now))) }
+                }
+                let position = scroll.position(at: now)
+                XCTAssertGreaterThanOrEqual((position - shown) * Double(direction), 0, "the flick of \(first) turned back")
+                if now > 0.07 {
+                    XCTAssertGreaterThanOrEqual(
+                        (Double(scroll.arrived) - position) * Double(direction), -0.02, "the flick of \(first) had to wait"
+                    )
+                }
+                shown = position
+                now += 1.0 / 120
+            }
+            XCTAssertTrue(scroll.isAtRest(at: now), "the flick of \(first)")
+            XCTAssertEqual(shown, first + way, accuracy: 6, "the flick of \(first)")
+            XCTAssertGreaterThan(shown * Double(direction), 5.9, "the flick of \(first) went nowhere")
+        }
+    }
+
     func testTheTextStopsWhereTheProgramHasNoMore() {
         var scroll = GhosttyStepScroll(rowsPerReport: 6)
         _ = scroll.move(by: 8, at: 0)
@@ -268,9 +313,11 @@ final class GhosttyStepScrollTests: XCTestCase {
 final class GhosttyStepScrollViewTests: XCTestCase {
     private static let cell = 10
 
-    /// A terminal's picture: twenty rows of text from line `top`, each its own color, over an input line.
-    private func picture(top: Int) throws -> IOSurface {
-        let rows = (0 ..< 20).map { UInt32(1_000 + top + $0) } + [0, 9_000]
+    /// A terminal's picture: rows of text from line `top`, each its own color, over an input line. With `overlaid`, a
+    /// prompt covers the first of them and a button a part of the last.
+    private func picture(top: Int, height: Int = 20, overlaid: Bool = false) throws -> IOSurface {
+        var rows = (0 ..< height).map { UInt32(1_000 + top + $0) } + [0, 9_000]
+        if overlaid { (rows[0], rows[height - 1]) = (9_100, rows[height - 1] + 100_000) }
         let surface = try XCTUnwrap(IOSurface(properties: [
             .width: 16,
             .height: rows.count * Self.cell,
@@ -368,6 +415,59 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         XCTAssertEqual(view.move(by: 1), 1)
         layer.contents = try picture(top: 46)
         XCTAssertLessThan(try abs(shown(by: view, on: 46)), 1.1)
+        view.cancel()
+    }
+
+    /// A program that runs ahead of a coast draws each jump in two pictures: the text still on the screen is in the oldest.
+    func testTheTextStaysWithACoastTheProgramIsFarAheadOf() throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50, height: 40)
+        let view = grabbed(layer)
+        XCTAssertEqual(view.move(by: 0.5, left: 40), 3)
+        for top in [46, 44, 40, 38, 34, 32] {
+            layer.contents = try picture(top: top, height: 40)
+            XCTAssertLessThan(try shown(by: view, on: top), 1, "it jumped at the picture of line \(top)")
+        }
+        view.cancel()
+    }
+
+    /// A flick the other way sends the program back past the text that is still on the screen, and far beyond it. The
+    /// pictures kept have to have all of that text: a gap between them shows the terminal's own picture.
+    func testTheTextHasNoGapsWhenAFlickTurnsItRound() throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50, height: 28)
+        let view = grabbed(layer)
+        _ = view.move(by: 0.5, left: 60)
+        for (step, top) in [46, 44, 40, 38, 34, 32, 28, 26].enumerated() {
+            layer.contents = try picture(top: top, height: 28)
+            if !step.isMultiple(of: 2) { _ = view.move(by: 5, left: 60 - Double(step) * 2.5) }
+        }
+        view.grab(layer: layer, cellPixels: Self.cell, displayScale: 1)
+        // The parts three reports are drawn in, four times: the program is 68 rows from the text shown then.
+        for top in [39, 43, 44, 57, 61, 62, 75, 79, 80, 88] {
+            _ = view.move(by: -0.5, left: -40)
+            layer.contents = try picture(top: top, height: 28)
+            XCTAssertLessThan(try abs(shown(by: view, on: top) - 20), 6, "the picture of line \(top)")
+            var covered: CGFloat = 0
+            for frame in (view.layer.sublayers ?? []).map(\.frame).sorted(by: { $0.minY < $1.minY })
+                where frame.minY <= covered { covered = max(covered, frame.maxY) }
+            XCTAssertGreaterThanOrEqual(covered, view.bounds.height, "a gap at the picture of line \(top)")
+        }
+        view.cancel()
+    }
+
+    /// Claude Code covers the first and the last row of its text once it is scrolled away from its end. A scroll that starts
+    /// there took them for text, and they showed in the middle of it.
+    func testRowsLaidOverTheTextAfterItsFirstJumpDontSlide() throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50)
+        let view = grabbed(layer)
+        _ = view.move(by: 0.5, left: 30)
+        layer.contents = try picture(top: 46, overlaid: true)
+        layer.contents = try picture(top: 44, overlaid: true)
+        XCTAssertEqual(view.frame, CGRect(x: 0, y: 10, width: 16, height: 180))
+        layer.contents = try picture(top: 40, overlaid: true)
+        XCTAssertEqual(view.frame, CGRect(x: 0, y: 10, width: 16, height: 180))
         view.cancel()
     }
 
