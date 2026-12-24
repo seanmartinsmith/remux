@@ -212,6 +212,8 @@ final class TmuxSessionController: @unchecked Sendable {
             @Sendable (Result<String, PaneCurrentDirectoryError>) -> Void
         )
         case trackedInput(@Sendable (Bool) -> Void)
+        /// A command tmux may refuse without anything having failed: what it answered, or nil.
+        case answer(@Sendable (String?) -> Void)
         case zoomMarks
         case zoomReadback(TmuxWindowID)
     }
@@ -726,6 +728,11 @@ final class TmuxSessionController: @unchecked Sendable {
             }
             completionHandler(succeeded)
             return
+        case .answer(let completionHandler):
+            completionHandler(
+                completion.status == GHOSTTY_TMUX_COMMAND_SUCCESS ? decodeTmuxString(completion.body) : nil
+            )
+            return
         case .paneCurrentDirectory(let completionHandler):
             completionHandler(paneCurrentDirectoryResult(for: completion))
             return
@@ -1190,6 +1197,36 @@ final class TmuxSessionController: @unchecked Sendable {
                     paneID: paneID,
                     completion: { continuation.resume(with: $0) }
                 )
+            }
+        }
+    }
+
+    /// Whether the pane's program can be taken back now (`TmuxProgramBack`).
+    func canTakeProgramBack(paneID: TmuxPaneID) async -> Bool {
+        await answer(to: TmuxProgramBack.query(paneID: paneID))?.trimmingCharacters(in: .newlines) == "1"
+    }
+
+    /// Takes the pane's program back, unless tmux finds that it can't be as the key gets there.
+    func takeProgramBack(paneID: TmuxPaneID) async -> Bool {
+        await answer(to: TmuxProgramBack.command(paneID: paneID)) != nil
+    }
+
+    private func answer(to command: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                // Once the connection has gone nothing answers, though the client is there until `shutdown`.
+                guard let client, outboundSink != nil, !shuttingDown, state == .ready else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let (result, token) = enqueueCommandTokenOnWriter(command, client: client)
+                guard result == GHOSTTY_TMUX_RESULT_OK else {
+                    continuation.resume(returning: nil)
+                    failClientIfUnusable(result)
+                    return
+                }
+                requestsByToken[token] = .answer { continuation.resume(returning: $0) }
+                _ = drainOutbound()
             }
         }
     }
@@ -1873,10 +1910,14 @@ final class TmuxSessionController: @unchecked Sendable {
         completions.forEach { $0(.failure(error)) }
     }
 
+    /// Those of the commands that wait for an answer too.
     private func outstandingTrackedInputCompletions() -> [@Sendable (Bool) -> Void] {
         requestsByToken.values.compactMap {
-            guard case .trackedInput(let completion) = $0 else { return nil }
-            return completion
+            switch $0 {
+            case .trackedInput(let completion): completion
+            case .answer(let completion): { _ in completion(nil) }
+            default: nil
+            }
         }
     }
 
@@ -1884,8 +1925,10 @@ final class TmuxSessionController: @unchecked Sendable {
         preconditionOnWriterQueue()
         let completions = outstandingTrackedInputCompletions()
         requestsByToken = requestsByToken.filter {
-            guard case .trackedInput = $0.value else { return true }
-            return false
+            switch $0.value {
+            case .trackedInput, .answer: false
+            default: true
+            }
         }
         completions.forEach { $0(false) }
     }
