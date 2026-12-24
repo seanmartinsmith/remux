@@ -26,12 +26,15 @@ enum TmuxProgramBack {
         // It has taken the screen: until it does, the terminal itself suspends it on Ctrl+Z.
         "#{alternate_on}",
         // It shows a session: the list's title is "claude agents", also with a count before it, and a session's its name.
-        "#{!:#{m:*claude agents*,#{pane_title}}}",
+        // Without a title of the program's own, empty or tmux's first one, the host's name, there is no telling.
+        "#{?#{m:*claude agents*,#{pane_title}},0,#{?#{pane_title},#{!=:#{pane_title},#{host}},0}}",
         // Copy mode would take the key.
-        "#{!:#{pane_in_mode}}",
+        "#{?#{pane_in_mode},0,1}",
+        // tmux copies a key to the panes synchronized with this one, and any of them may show the list.
+        "#{?#{pane_synchronized},0,1}",
     ])
 
-    /// Two at a time, which every version of tmux takes.
+    /// Two at a time, and none negated with `!`, which tmux before 3.6 doesn't know and takes for true.
     private static func all(_ conditions: [String]) -> String {
         conditions.dropLast().reversed().reduce(conditions.last ?? "1") { "#{&&:\($1),\($0)}" }
     }

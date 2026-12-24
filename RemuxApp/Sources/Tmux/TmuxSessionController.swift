@@ -1214,7 +1214,8 @@ final class TmuxSessionController: @unchecked Sendable {
     private func answer(to command: String) async -> String? {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                guard let client, outboundSink != nil, !shuttingDown else {
+                // Once the connection has gone nothing answers, though the client is there until `shutdown`.
+                guard let client, outboundSink != nil, !shuttingDown, state == .ready else {
                     continuation.resume(returning: nil)
                     return
                 }

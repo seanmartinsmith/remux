@@ -222,11 +222,16 @@ struct GhosttyKeyboardSlide: Equatable {
 /// immediate, as a terminal scrolls.
 private final class GhosttyCompositeViewportHostView: UIView {
     let viewport = GhosttyCompositeViewportContainerView()
-    /// Over the margins too, where a swipe from the screen's edge starts.
-    private(set) lazy var backSwipe = TerminalBackSwipeInteraction(view: self) { [weak self] point in
-        guard let self else { return nil }
-        return viewport.surfaceID(at: convert(point, to: viewport))
-    }
+    /// Over the margins too, where a swipe from the edge of a phone held upright starts.
+    private(set) lazy var backSwipe: TerminalBackSwipeInteraction = {
+        let swipe = TerminalBackSwipeInteraction(view: self) { [weak self] point in
+            guard let self else { return nil }
+            return viewport.surfaceID(at: convert(point, to: viewport))
+        }
+        swipe.windowSwipe = viewport.panRecognizer
+        swipe.onNoWayBack = { [weak self] in self?.viewport.swipeToPreviousWindow() }
+        return swipe
+    }()
     var canvasSize: CGSize? {
         didSet {
             guard canvasSize != oldValue else { return }
@@ -448,7 +453,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         endpoint: GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END
     )
 
-    private lazy var panRecognizer: UIPanGestureRecognizer = {
+    private(set) lazy var panRecognizer: UIPanGestureRecognizer = {
         let recognizer = UIPanGestureRecognizer(
             target: self,
             action: #selector(handleSurfacePan(_:))
@@ -1278,6 +1283,12 @@ private final class GhosttyCompositeViewportContainerView: UIView,
 
         didNavigateForActivePan = true
         onWindowSwipe?(direction.runtimeSelectionDirection)
+    }
+
+    /// What a swipe to the right does where the program has no way back.
+    func swipeToPreviousWindow() {
+        guard projection.canNavigateWindows else { return }
+        onWindowSwipe?(GhosttySurfacePanGesture.WindowNavigationDirection.previous.runtimeSelectionDirection)
     }
 
     private func resetActivePanStateIfEnded(_ phase: GhosttySurfacePanGesture.Phase) {

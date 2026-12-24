@@ -58,6 +58,13 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         XCTAssertEqual(currentDirectory, "/Users/macbook/scratchpad")
     }
 
+    /// Checked against tmux itself, in panes that show a session, the list and other things. A change here needs that again.
+    private static let programBackCondition = "#{&&:#{m:*claude agents*,#{pane_start_command}},"
+        + "#{&&:#{m/r:^(claude|[0-9]+[.][0-9]+[.][0-9]+)$,#{pane_current_command}},"
+        + "#{&&:#{alternate_on},"
+        + "#{&&:#{?#{m:*claude agents*,#{pane_title}},0,#{?#{pane_title},#{!=:#{pane_title},#{host}},0}},"
+        + "#{&&:#{?#{pane_in_mode},0,1},#{?#{pane_synchronized},0,1}}}}}}"
+
     func testAProgramIsTakenBackOnlyWhereTmuxAnswersThatItCanBe() async throws {
         let requestFailure = expectation(description: "no request failure callback")
         requestFailure.isInverted = true
@@ -79,7 +86,7 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         let go: @Sendable () async -> Bool = { await controller.takeProgramBack(paneID: 1) }
 
         let offered = try await answer({ responseBlock(commandNumber: &$0, body: "1\n") }, to: ask)
-        XCTAssertEqual(offered.0, TmuxProgramBack.query(paneID: 1) + "\n")
+        XCTAssertEqual(offered.0, "display-message -p -t %1 '\(Self.programBackCondition)'\n")
         XCTAssertTrue(offered.1)
         let notOffered = try await answer({ responseBlock(commandNumber: &$0, body: "0\n") }, to: ask)
         XCTAssertFalse(notOffered.1)
@@ -87,7 +94,7 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         XCTAssertFalse(noPane.1)
 
         let went = try await answer({ responseBlock(commandNumber: &$0, body: "") }, to: go)
-        XCTAssertEqual(went.0, TmuxProgramBack.command(paneID: 1) + "\n")
+        XCTAssertEqual(went.0, "send-keys -N '#{?\(Self.programBackCondition),1,0}' -t %1 C-z\n")
         XCTAssertTrue(went.1)
         let stayed = try await answer({ errorBlock(commandNumber: &$0, body: "repeat count too small") }, to: go)
         XCTAssertFalse(stayed.1)
