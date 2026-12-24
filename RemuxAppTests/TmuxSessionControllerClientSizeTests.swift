@@ -58,6 +58,54 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         XCTAssertEqual(currentDirectory, "/Users/macbook/scratchpad")
     }
 
+    func testAProgramIsTakenBackOnlyWhereTmuxAnswersThatItCanBe() async throws {
+        let requestFailure = expectation(description: "no request failure callback")
+        requestFailure.isInverted = true
+        let harness = try await readyController(
+            listWindowsBody: Self.threePaneZoomedWindow,
+            expectedPaneCount: 3,
+            callbacks: .init(onRequestFailed: { _ in requestFailure.fulfill() })
+        )
+        var nextCommandNumber = harness.nextCommandNumber
+        func answer(_ block: (inout Int) -> String, to ask: @escaping @Sendable () async -> Bool) async throws -> (String, Bool) {
+            let asked = Task { await ask() }
+            try await waitUntil("nothing was sent") { harness.recorder.hasWrites }
+            let sent = harness.recorder.takeStrings().joined()
+            harness.controller.pump(Data(block(&nextCommandNumber).utf8))
+            return (sent, await asked.value)
+        }
+        let controller = harness.controller
+        let ask: @Sendable () async -> Bool = { await controller.canTakeProgramBack(paneID: 1) }
+        let go: @Sendable () async -> Bool = { await controller.takeProgramBack(paneID: 1) }
+
+        let offered = try await answer({ responseBlock(commandNumber: &$0, body: "1\n") }, to: ask)
+        XCTAssertEqual(offered.0, TmuxProgramBack.query(paneID: 1) + "\n")
+        XCTAssertTrue(offered.1)
+        let notOffered = try await answer({ responseBlock(commandNumber: &$0, body: "0\n") }, to: ask)
+        XCTAssertFalse(notOffered.1)
+        let noPane = try await answer({ errorBlock(commandNumber: &$0, body: "can't find pane: %1") }, to: ask)
+        XCTAssertFalse(noPane.1)
+
+        let went = try await answer({ responseBlock(commandNumber: &$0, body: "") }, to: go)
+        XCTAssertEqual(went.0, TmuxProgramBack.command(paneID: 1) + "\n")
+        XCTAssertTrue(went.1)
+        let stayed = try await answer({ errorBlock(commandNumber: &$0, body: "repeat count too small") }, to: go)
+        XCTAssertFalse(stayed.1)
+        await fulfillment(of: [requestFailure], timeout: 0.05)
+    }
+
+    func testAWayBackAskedForAsTheConnectionEndsIsNone() async throws {
+        let harness = try await readyController(listWindowsBody: Self.threePaneZoomedWindow, expectedPaneCount: 3)
+        let controller = harness.controller
+        let asked = Task { await controller.takeProgramBack(paneID: 1) }
+        try await waitUntil("nothing was sent") { harness.recorder.hasWrites }
+        controller.transportClosed()
+        let went = await asked.value
+        XCTAssertFalse(went)
+        let after = await controller.canTakeProgramBack(paneID: 1)
+        XCTAssertFalse(after)
+    }
+
     func testCopiedBytesThatAreNotTextAreDropped() async throws {
         let copies = ControllerCopyRecorder()
         let harness = try await readyController(

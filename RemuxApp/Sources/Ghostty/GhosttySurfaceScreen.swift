@@ -309,6 +309,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             onEarlierOutputChange: { shownEarlierOutput = $0 },
                             hidesEarlierOutput: Self.showsTopNotice(screenProjection.statusOverlay),
                             pasteIntoSurface: holdMenuPaste,
+                            programBack: programBack,
                             terminalTheme: presentation.terminalTheme,
                             trackpadDriver: trackpadDriver,
                             onSurfaceTap: handleSurfaceTap,
@@ -1004,6 +1005,20 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     private func handlePopupTap() {
         guard !isActiveComposerPresented else { return }
         showSystemKeyboard()
+    }
+
+    private var programBack: TerminalProgramBack? {
+        guard model.takesProgramBack else { return nil }
+        return TerminalProgramBack(
+            isOffered: { await model.canTakeProgramBack(in: $0) },
+            go: { surfaceID in
+                // What the keyboard still holds belongs to the screen that is left.
+                guard keyboardResponderHandoff.resolveTerminalComposition(
+                    for: .finish(preservingModifiers: true)
+                ) != .refused else { return false }
+                return await model.takeProgramBack(in: surfaceID)
+            }
+        )
     }
 
     private func handleWindowSwipe(_ direction: GhosttyRuntimeSelectionDirection) {

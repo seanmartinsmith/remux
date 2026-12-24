@@ -36,6 +36,8 @@ struct GhosttyCompositeViewportView: View {
     /// Pastes the clipboard's text into a pane or the popup, for Paste in the menu a hold shows; without it the menu
     /// has no Paste.
     var pasteIntoSurface: ((String, UUID) -> Void)? = nil
+    /// The way back in the program a pane shows, for a swipe in from the left edge; nil leaves the edge to the terminal.
+    var programBack: TerminalProgramBack? = nil
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -60,6 +62,7 @@ struct GhosttyCompositeViewportView: View {
             onEarlierOutputChange: onEarlierOutputChange,
             hidesEarlierOutput: hidesEarlierOutput,
             pasteIntoSurface: pasteIntoSurface,
+            programBack: programBack,
             terminalTheme: terminalTheme,
             trackpadDriver: trackpadDriver,
             onSurfaceTap: onSurfaceTap,
@@ -87,6 +90,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
     let onEarlierOutputChange: ((GhosttyEarlierOutput?) -> Void)?
     let hidesEarlierOutput: Bool
     let pasteIntoSurface: ((String, UUID) -> Void)?
+    let programBack: TerminalProgramBack?
     let terminalTheme: TerminalTheme
     let trackpadDriver: GhosttyKeyboardCursorTrackpadDriver
     let onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -112,6 +116,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
         host.canvasSize = canvasSize
         host.margins = margins
         host.gridHeight = slidesTallerGrid ? Self.gridHeight(of: projection) : nil
+        host.backSwipe.programBack = programBack
         let view = host.viewport
         view.onScrollBack = onScrollBack
         view.onLiveRowsOffer = onLiveRowsOffer
@@ -147,6 +152,7 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
         coordinator: ()
     ) {
         host.viewport.dismantle()
+        host.backSwipe.programBack = nil
     }
 }
 
@@ -216,6 +222,11 @@ struct GhosttyKeyboardSlide: Equatable {
 /// immediate, as a terminal scrolls.
 private final class GhosttyCompositeViewportHostView: UIView {
     let viewport = GhosttyCompositeViewportContainerView()
+    /// Over the margins too, where a swipe from the screen's edge starts.
+    private(set) lazy var backSwipe = TerminalBackSwipeInteraction(view: self) { [weak self] point in
+        guard let self else { return nil }
+        return viewport.surfaceID(at: convert(point, to: viewport))
+    }
     var canvasSize: CGSize? {
         didSet {
             guard canvasSize != oldValue else { return }
@@ -1522,6 +1533,15 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         return containersBySurfaceID[surfaceID]
     }
 
+    /// The surface beside `point`, which may be in the margin.
+    func surfaceID(at point: CGPoint) -> UUID? {
+        let reach = bounds.insetBy(dx: 1, dy: 1)
+        return visibleSurface(at: CGPoint(
+            x: min(max(point.x, reach.minX), reach.maxX),
+            y: min(max(point.y, reach.minY), reach.maxY)
+        ))?.0
+    }
+
     /// The surface a touch at `point` reaches: while the backend shows a popup, only the popup's, on its cells.
     private func visibleSurface(
         at point: CGPoint
@@ -1647,7 +1667,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 }
 
-private final class GhosttySelectionHandleView: UIView {
+final class GhosttySelectionHandleView: UIView {
     static let hitTargetSize: CGFloat = 44
     let endpoint: ghostty_terminal_surface_selection_endpoint_e
 

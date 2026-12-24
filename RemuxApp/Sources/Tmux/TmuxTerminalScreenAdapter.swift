@@ -614,6 +614,18 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         true
     }
 
+    var takesProgramBack: Bool { true }
+
+    func canTakeProgramBack(in surfaceID: UUID) async -> Bool {
+        guard isTransportWritable, let controller, let paneID = tmuxPaneID(for: surfaceID) else { return false }
+        return await controller.canTakeProgramBack(paneID: paneID)
+    }
+
+    func takeProgramBack(in surfaceID: UUID) async -> Bool {
+        guard isTransportWritable, let controller, let paneID = tmuxPaneID(for: surfaceID) else { return false }
+        return await controller.takeProgramBack(paneID: paneID)
+    }
+
     // MARK: tmux topology actions
 
     func reclaimActiveTmuxViewport() {
