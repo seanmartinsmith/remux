@@ -32,6 +32,10 @@ final class GhosttyStepScrollView: UIView {
         let layer: CALayer
     }
 
+    /// Sends the wheel reports that `move` and `land` had to leave for later, so the program doesn't take them for a
+    /// faster wheel. Never called once the scroll has ended.
+    var sendReports: ((Int) -> Void)?
+
     private var scroll = GhosttyStepScroll(rowsPerReport: rowsPerReport)
     private var pictures: [Picture] = []
     /// The rows that scroll, once a jump has shown them.
@@ -65,6 +69,9 @@ final class GhosttyStepScrollView: UIView {
 
     var isActive: Bool { rendererLayer != nil }
 
+    /// Where the finger, and then its coast, has the text, in rows from where the scroll began.
+    var finger: Double { scroll.finger }
+
     /// A finger starts to scroll the program `layer` shows; one that catches text still coming to rest goes on from
     /// where it is.
     func grab(layer: CALayer, cellPixels: Int, displayScale: CGFloat) {
@@ -90,7 +97,7 @@ final class GhosttyStepScrollView: UIView {
     }
 
     /// The finger or its coast moved the text by `rows`, toward older content if positive; `left` is the way a coast still
-    /// has to go. The result is the wheel reports to send.
+    /// has to go. The result is the wheel reports to send now; the rest go through `sendReports`.
     func move(by rows: Double, left: Double? = nil) -> Int {
         isCoasting = left != nil
         let reports = scroll.move(by: rows, left: left, at: CACurrentMediaTime())
@@ -346,7 +353,10 @@ final class GhosttyStepScrollView: UIView {
         let now = CACurrentMediaTime()
         // No picture came after the one in doubt, so that one is what the terminal shows.
         if let doubtedSince, now - doubtedSince > Self.doubtTime { takePicture() }
+        guard isActive else { return }
         show()
+        let reports = scroll.send(at: now)
+        if reports != 0 { sendReports?(reports) }
         guard doubtedSince == nil, scroll.isAtRest(at: now), abs(late) < 0.02 else { return }
         cancel()
     }

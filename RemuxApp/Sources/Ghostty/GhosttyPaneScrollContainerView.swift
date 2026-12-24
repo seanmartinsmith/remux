@@ -162,11 +162,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var lastMomentumCatchAt: TimeInterval?
     private static let momentumCatchTapWindow: TimeInterval = 0.4
 
-    /// Per-route caps on reports per second of one gesture. Each mouse-report tick makes the remote program
-    /// repaint, so that cap stays low. An alt-screen-cursor tick is one cursor key moving one line, and a
-    /// remote-history tick moves the server's history one line, which the server draws at its own frame rate
-    /// however many ticks arrive, so fast flicks on those routes need a higher cap.
-    private static let maxMouseReportTicksPerSecond: Double = 20
+    /// Per-route caps on reports per second of one gesture. An alt-screen-cursor tick is one cursor key moving
+    /// one line, and a remote-history tick moves the server's history one line, which the server draws at its
+    /// own frame rate however many ticks arrive, so fast flicks need a high cap. Mouse reports have a pace of
+    /// their own (`GhosttyStepScroll.pace`), and the text goes as fast as the finger.
     private static let maxAltScreenTicksPerSecond: Double = 150
     private static let maxRemoteHistoryTicksPerSecond: Double = 180
 
@@ -472,6 +471,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         // touches on the container while driving the scroll view's
         // native deceleration.
         addGestureRecognizer(physicsScrollView.panGestureRecognizer)
+        stepScrollView.sendReports = { [weak self] reports in
+            guard let self, let surface, surface.scrollRoute == .mouseReport else { return }
+            sendStepScrollReports(reports, on: surface)
+        }
         addSubview(stepScrollView)
 
         rendererRecoveryImageView.backgroundColor = .clear
@@ -821,13 +824,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         physicsForwardingGesture = GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
         // The cap on ticks as finger travel a second.
         let cellHeightPoints = max(cellHeight(for: surface), 1)
-        let ticksPerSecond = switch surface.scrollRoute {
-        case .altScreenCursor: Self.maxAltScreenTicksPerSecond
-        case .remoteHistory: Self.maxRemoteHistoryTicksPerSecond
-        case .mouseReport, .viewport: Self.maxMouseReportTicksPerSecond
-        }
-        let rowsPerTick = surface.scrollRoute == .mouseReport ? Double(GhosttyStepScrollView.rowsPerReport) : 1
-        let budgetUnitsPerSecond = ticksPerSecond * rowsPerTick * cellHeightPoints
+        let ticksPerSecond = surface.scrollRoute == .remoteHistory
+            ? Self.maxRemoteHistoryTicksPerSecond
+            : Self.maxAltScreenTicksPerSecond
+        let budgetUnitsPerSecond = ticksPerSecond * cellHeightPoints
         GhosttyRuntimeTrace.diagnostics(
             "scroll.physics budget cellPts=\(cellHeightPoints) scale=\(displayScale) unitsPerSec=\(budgetUnitsPerSecond)"
         )
@@ -877,7 +877,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         let now = CACurrentMediaTime()
 
         if surface.scrollRoute == .mouseReport {
-            moveStepScroll(by: delta, on: surface, at: now)
+            moveStepScroll(by: delta, on: surface)
             return
         }
 
@@ -922,12 +922,12 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         if budgeted > 0, !events.isEmpty { onScrollBack?() }
     }
 
-    /// Moves a program's text with the finger, or with the coast it left, up to the cap on reports.
-    private func moveStepScroll(by delta: Double, on surface: GhosttyManagedSurface, at now: TimeInterval) {
+    /// Moves a program's text with the finger, or with the coast it left.
+    private func moveStepScroll(by delta: Double, on surface: GhosttyManagedSurface) {
         // The pane changed its size under the finger, as when the drag closes the keyboard: the text slides on from there.
         if !stepScrollView.isActive { grabStepScroll(on: surface) }
         let cellHeightPoints = Double(max(cellHeight(for: surface), 1))
-        let rows = physicsDeltaBudget.clamp(delta, at: now) / cellHeightPoints
+        let rows = delta / cellHeightPoints
         // UIKit says how far the coast goes. Its speed can't be told from the movements: the finger of a quick flick is gone
         // before the first one.
         let left = physicsScrollView.isDecelerating
@@ -953,10 +953,12 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     /// The terminal sends a report for each row of travel it is given.
     private func sendStepScrollReports(_ reports: Int, on surface: GhosttyManagedSurface) {
         guard reports != 0, let submitRouteForwardedMouseScroll else { return }
-        let events = physicsForwardingGesture.events(
-            forTranslation: CGPoint(x: 0, y: CGFloat(reports) * cellHeight(for: surface)),
-            phase: .changed
-        )
+        let travel = CGPoint(x: 0, y: CGFloat(reports) * cellHeight(for: surface))
+        var late = GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
+        // The text goes on to its rest after the finger's gesture is over: a report sent then is a gesture of its own.
+        let events = isPhysicsGestureActive
+            ? physicsForwardingGesture.events(forTranslation: travel, phase: .changed)
+            : late.events(forTranslation: travel, phase: .ended)
         for event in events {
             _ = submitRouteForwardedMouseScroll(surface.id, event)
         }

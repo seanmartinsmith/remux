@@ -5212,6 +5212,20 @@ final class HerdrScreenModelTests: XCTestCase {
         }
     }
 
+    /// A program's text goes as fast as the finger: nothing cuts off what is more than the reports a second allow.
+    func testAProgramsTextIsAsFastAsTheFinger() async throws {
+        let (container, physics, surface) = try await mouseReportContainer(displayScale: 3)
+        let sliding = try XCTUnwrap(container.subviews.compactMap { $0 as? GhosttyStepScrollView }.first)
+        let row = CGFloat(surface.controlSurface.currentSize().cell_height_px) / 3
+        container.scrollViewWillBeginDragging(physics)
+        let start = CACurrentMediaTime()
+        // 300 rows in one go, which the pace of the reports makes last.
+        physics.contentOffset.y -= row * 300
+        XCTAssertLessThan(CACurrentMediaTime() - start, 1)
+        XCTAssertEqual(sliding.finger, 300, accuracy: 0.5)
+        container.detachCurrentSurfaceForRemoval()
+    }
+
     /// A drag back closes the keyboard, and the pane grows under the finger. The text goes on sliding with it.
     func testAProgramsTextStillSlidesAfterThePaneChangedItsSizeUnderTheFinger() async throws {
         let (container, physics, _) = try await mouseReportContainer(displayScale: 3)

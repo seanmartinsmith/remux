@@ -175,7 +175,13 @@ final class GhosttyStepScrollTests: XCTestCase {
             scroll.arrive(program.rows(for: scroll.move(by: velocity > 0 ? 20.5 : -20.5, at: 0), at: 0), at: 0)
             let from = scroll.finger
             scroll.arrive(program.rows(for: scroll.land(velocity: velocity, at: 0), at: 0), at: 0)
+            // The rest of the reports go out one burst after the other.
+            for step in 1 ... 6 {
+                let now = Double(step) * GhosttyStepScroll.pace
+                scroll.arrive(program.rows(for: scroll.send(at: now), at: now), at: now)
+            }
             XCTAssertEqual(scroll.outstanding, 0, "velocity \(velocity)")
+            XCTAssertEqual(scroll.landing?.to, scroll.arrived, "velocity \(velocity)")
             XCTAssertGreaterThan((Double(scroll.requested) - from) * velocity, 0, "it turned back at \(velocity)")
             let early = (scroll.position(at: 0.01) - from) / 0.01
             XCTAssertGreaterThan(early / velocity, 0.6, "it braked at \(velocity)")
@@ -268,8 +274,138 @@ final class GhosttyStepScrollTests: XCTestCase {
             }
             return least
         }
-        XCTAssertEqual(ahead(delay: 0.01), GhosttyStepScroll.lead, accuracy: 0.6)
-        XCTAssertGreaterThanOrEqual(ahead(delay: 0.1), 4.9, "the text would wait for each jump")
+        // At least what the finger goes until the next burst may be sent and is answered.
+        XCTAssertGreaterThanOrEqual(ahead(delay: 0.01), 50 * (0.01 + GhosttyStepScroll.pace))
+        XCTAssertGreaterThanOrEqual(ahead(delay: 0.1), 50 * 0.1, "the text would wait for each jump")
+    }
+
+    /// Claude Code as it was measured: six rows for a report, and more for each one that comes within 40 ms of the last. It
+    /// draws three quarters of what is left at a time.
+    private struct FasterWheel {
+        private var pace = 6.0
+        private var last = -1.0
+        private(set) var isFaster = false
+
+        mutating func pictures(for reports: Int, at now: TimeInterval) -> [Int] {
+            var left = 0
+            for _ in 0 ..< abs(reports) {
+                pace = now - last > 0.04 ? 6 : min(pace + 0.3, 12)
+                last = now
+                left += Int(pace + 0.001)
+            }
+            isFaster = isFaster || left > abs(reports) * 6
+            var pictures: [Int] = []
+            while left > 0 {
+                let rows = min(left, max(4, left * 3 / 4))
+                pictures.append(rows * reports.signum())
+                left -= rows
+            }
+            return pictures
+        }
+    }
+
+    /// A coast after `drag` seconds under a finger at `speed` rows a second, for a program that answers after `delay`. It is
+    /// told every frame where the scroll is and what it sends, which `frame` may add to, and ends when that says so.
+    private func coast(
+        speed: Double,
+        drag: TimeInterval = 0.05,
+        delay: TimeInterval,
+        _ frame: (_ now: TimeInterval, _ scroll: inout GhosttyStepScroll, _ reports: inout Int) -> Bool
+    ) -> FasterWheel {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        var program = FasterWheel()
+        var answers: [(at: TimeInterval, rows: Int)] = []
+        var left = speed * GhosttyStepScroll.coastTime
+        var now = 0.0
+        while now < 4 {
+            now += 1.0 / 120
+            while let next = answers.first, next.at <= now {
+                scroll.arrive(next.rows, at: now)
+                answers.removeFirst()
+            }
+            var reports = 0
+            if now < drag {
+                reports = scroll.move(by: speed / 120, at: now)
+            } else if scroll.landing == nil {
+                let rows = left * (1 - exp(-1.0 / 120 / GhosttyStepScroll.coastTime))
+                left -= rows
+                reports = scroll.move(by: rows, left: left, at: now)
+                let velocity = left / GhosttyStepScroll.coastTime
+                if scroll.shouldLand(velocity: velocity) { reports += scroll.land(velocity: velocity, at: now) }
+            } else {
+                reports = scroll.send(at: now)
+            }
+            let goesOn = frame(now, &scroll, &reports)
+            for (index, rows) in program.pictures(for: reports, at: now).enumerated() {
+                answers.append((now + delay + Double(index) * 0.005, rows))
+            }
+            if !goesOn { break }
+        }
+        return program
+    }
+
+    /// Over a quick link each answer let the next reports go out within a few milliseconds. Claude Code took that for a
+    /// faster wheel and moved further than asked, up to 38 rows in one picture, which nothing recognizes.
+    func testACoastNeverTurnsTheWheelFasterThanTheProgramTakesExactly() {
+        for speed in [60.0, 120, 200, 300, -300] {
+            for delay in [0.004, 0.03, 0.12] {
+                var waited = 0.0, end = 0.0, arrived = 0
+                let program = coast(speed: speed, delay: delay) { now, scroll, _ in
+                    let position = scroll.position(at: now)
+                    // Once under way, an answer within the usual time leaves the text no moment without rows to show.
+                    if now > 0.25 + delay, delay < 0.1 {
+                        waited = max(waited, (position - Double(scroll.arrived)) * (speed < 0 ? -1 : 1))
+                    }
+                    (end, arrived) = (position, scroll.arrived)
+                    return !scroll.isAtRest(at: now)
+                }
+                let name = "\(speed) rows a second, answers after \(delay) s"
+                XCTAssertFalse(program.isFaster, name)
+                XCTAssertLessThanOrEqual(waited, 0.05, name)
+                XCTAssertEqual(end, Double(arrived), accuracy: 0.05, name)
+                XCTAssertEqual(end, speed * (0.05 + GhosttyStepScroll.coastTime), accuracy: abs(speed) / 60 + 6, name)
+            }
+        }
+    }
+
+    /// The finger that stops a coast finds the program near the text on the screen, not at the coast's end, and the text
+    /// stays under it while the program comes back, burst by burst.
+    func testAFingerThatStopsACoastKeepsTheTextWhereItIs() {
+        var caught: (at: TimeInterval, place: Double)?
+        var furthest = 0.0
+        _ = coast(speed: 200, delay: 0.006) { now, scroll, reports in
+            if caught == nil, now > 0.3 {
+                caught = (now, scroll.position(at: now))
+                XCTAssertLessThan(Double(scroll.requested) - scroll.finger, 200 * 0.25, "the program ran ahead")
+                scroll.grab(at: now)
+                reports += scroll.land(velocity: 0, at: now)
+            }
+            if let caught { furthest = max(furthest, abs(scroll.position(at: now) - caught.place)) }
+            return !scroll.isAtRest(at: now)
+        }
+        XCTAssertNotNil(caught)
+        XCTAssertLessThanOrEqual(furthest, 3.01, "the text left the finger for more than the program's nearest stop")
+    }
+
+    /// A turn while an answer is on its way may bring the way there and back in one picture.
+    func testATurnAsksForNoMoreThanAPictureCanShow() {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        var now = 0.0
+        for _ in 0 ..< 10 {
+            now += 0.01
+            _ = scroll.move(by: 3, at: now)
+        }
+        XCTAssertEqual(scroll.outstanding, GhosttyStepScroll.mostOutstanding)
+        for _ in 0 ..< 20 {
+            now += 0.01
+            _ = scroll.move(by: -3, at: now)
+        }
+        XCTAssertEqual(scroll.requested, 0)
+        scroll.arrive(18, at: now)
+        now += 0.06
+        XCTAssertEqual(scroll.move(by: -3, at: now), 0, "36 rows in one picture")
+        scroll.arrive(-18, at: now + 0.01)
+        XCTAssertLessThan(scroll.move(by: -3, at: now + 0.06), 0)
     }
 
     /// Claude Code jumps nine rows and more when reports come fast.
@@ -355,6 +491,29 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         try await waitForEnd(of: view)
     }
 
+    /// The reports a flick leaves go out after it, at a pace, also when the finger and its coast are gone.
+    func testTheReportsThatAreLeftGoOutAtAPace() async throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50, height: 40)
+        let view = grabbed(layer)
+        var later: [(at: TimeInterval, reports: Int)] = []
+        view.sendReports = { later.append((CACurrentMediaTime(), $0)) }
+        let start = CACurrentMediaTime()
+        XCTAssertEqual(view.move(by: 0.5, left: 200), 3)
+        layer.contents = try picture(top: 37, height: 40)
+        layer.contents = try picture(top: 32, height: 40)
+        XCTAssertLessThanOrEqual(view.move(by: 0.5, left: 199.5), 1, "more than the program takes exactly at once")
+        XCTAssertEqual(view.move(by: 0.5, left: 199), 0, "it didn't wait")
+        for _ in 0 ..< 100 where later.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let first = try XCTUnwrap(later.first, "the rest never went out")
+        XCTAssertGreaterThanOrEqual(first.at - start, GhosttyStepScroll.pace)
+        XCTAssertGreaterThan(first.reports, 0)
+        view.cancel()
+        let count = later.count
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(later.count, count, "a scroll that is over still sends")
+    }
+
     func testAScrollEndsOnThePictureTheProgramStoppedAt() async throws {
         let layer = CALayer()
         layer.contents = try picture(top: 50)
@@ -402,7 +561,7 @@ final class GhosttyStepScrollViewTests: XCTestCase {
     }
 
     /// A scroll goes on without its view when the pane changes its size under the finger. The next one starts clean.
-    func testAScrollAfterOneThatLostItsViewStartsFromWhereTheTextIs() throws {
+    func testAScrollAfterOneThatLostItsViewStartsFromWhereTheTextIs() async throws {
         let layer = CALayer()
         layer.contents = try picture(top: 50)
         let view = grabbed(layer)
@@ -411,6 +570,7 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         for _ in 0 ..< 20 { _ = view.move(by: 1) }
         _ = view.land(velocity: 10)
 
+        try await Task.sleep(for: .milliseconds(60))
         view.grab(layer: layer, cellPixels: Self.cell, displayScale: 1)
         XCTAssertEqual(view.move(by: 1), 1)
         layer.contents = try picture(top: 46)
