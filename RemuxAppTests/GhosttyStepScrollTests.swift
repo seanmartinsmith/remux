@@ -351,7 +351,7 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         let view = grabbed(layer)
         XCTAssertGreaterThan(view.move(by: 2), 0)
         _ = view.land(velocity: 0)
-        XCTAssertTrue(view.isHidden, "nothing moved, so there is nothing to lay over the terminal")
+        XCTAssertEqual(try shown(by: view, on: 50), 0, accuracy: 0.001, "nothing moved")
         try await waitForEnd(of: view)
     }
 
@@ -469,6 +469,21 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         layer.contents = try picture(top: 40, overlaid: true)
         XCTAssertEqual(view.frame, CGRect(x: 0, y: 10, width: 16, height: 180))
         view.cancel()
+    }
+
+    /// The terminal may draw a jump over the picture on the screen before this view hears of it, so the text is covered from
+    /// the touch on, by itself.
+    func testTheTextIsCoveredBeforeTheFirstJump() throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50)
+        let view = grabbed(layer)
+        XCTAssertEqual(view.frame, CGRect(x: 0, y: 0, width: 16, height: 220))
+        XCTAssertEqual(try shown(by: view, on: 50), 0, accuracy: 0.001)
+        // The finger is ahead of a program that hasn't answered.
+        _ = view.move(by: 3, left: 30)
+        XCTAssertEqual(try shown(by: view, on: 50), 0, accuracy: 0.001)
+        view.cancel()
+        XCTAssertTrue(view.isHidden)
     }
 
     /// The first jump of a scroll may come after the finger has gone some rows: the text sets out from where it was.

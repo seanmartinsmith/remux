@@ -4,7 +4,9 @@ import UIKit
 
 /// Shows a program's text moving with the finger while the program itself moves it several rows at a time.
 ///
-/// It lies over the terminal's picture and covers only the rows that scroll, and only while a scroll lasts. Each picture
+/// It lies over the terminal's picture while a scroll lasts, and covers only the rows that scroll once a jump has shown
+/// which. Until then it covers them all: the terminal draws several pictures of a jump faster than the screen shows them,
+/// also over the one the screen is showing, and the jump would be seen by itself for a moment. Each picture
 /// the terminal publishes is copied and compared row by row with the one before it. Pictures the program's jumps made
 /// overlap in all but the rows that came in, so laid one after another they are the text the jumps passed over, and
 /// this view shows the part of it `GhosttyStepScroll` says the finger is at. Once the text rests where the program has
@@ -75,6 +77,7 @@ final class GhosttyStepScrollView: UIView {
         self.displayScale = max(displayScale, 1)
         lastTick = CACurrentMediaTime()
         takePicture()
+        show()
         observation = layer.observe(\.contents, options: [.new]) { [weak self] _, _ in
             // GhosttyKit publishes on the main thread. Taken up in the same turn, the jump never shows by itself.
             guard Thread.isMainThread else { return }
@@ -273,7 +276,8 @@ final class GhosttyStepScrollView: UIView {
         let shown = available - late
         lastShown = shown
 
-        guard let region, let newest = pictures.last else { return }
+        guard let newest = pictures.last else { return }
+        let region = region ?? 0 ..< newest.rows.count
         let cell = CGFloat(cellPixels) / displayScale
         let pixelHeight = CGFloat(IOSurfaceGetHeight(newest.surface))
         let part = CGRect(
