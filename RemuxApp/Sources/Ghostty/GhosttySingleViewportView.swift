@@ -162,8 +162,10 @@ private struct GhosttyCompositeViewportRepresentable: UIViewRepresentable {
 /// area's bottom edge, but never so far that the cursor's row leaves the top. As output arrives the canvas follows what
 /// is drawn lower, and holds while up to `heldRows` rows leave the bottom, such as an agent's hints or status line
 /// under its input, so rows that come and go there don't move the whole picture each time; a bigger change works it
-/// out afresh. While the input surface shows its history there is no line to keep and the canvas rests: the area hides
-/// only its bottom, which scrolling toward the live rows brings up. On whole pixels, so the picture isn't resampled.
+/// out afresh. It never moves further than the grid's bottom needs, so a program that has redrawn at the rows above the
+/// keyboard stands at the top again, however little it had moved up before. While the input surface shows its history
+/// there is no line to keep and the canvas rests: the area hides only its bottom, which scrolling toward the live rows
+/// brings up. On whole pixels, so the picture isn't resampled.
 struct GhosttyKeyboardSlide: Equatable {
     /// What a slide is worked out from, in the canvas's points.
     struct Inputs: Equatable {
@@ -173,6 +175,8 @@ struct GhosttyKeyboardSlide: Equatable {
         var canvasHeight: CGFloat
         /// The line kept above the area's bottom edge; nil keeps the canvas's bottom.
         var keptLine: CGFloat?
+        /// The bottom of the grid, with the margin below it when it fills the canvas; nil without one.
+        var gridBottom: CGFloat?
         /// How far the cursor's row is below the grid's top, which a move up doesn't exceed; nil without a cursor.
         var cursorRoom: CGFloat?
         /// A row's height, the unit of `heldRows`.
@@ -196,7 +200,8 @@ struct GhosttyKeyboardSlide: Equatable {
         let covered = inputs.canvasHeight - inputs.areaHeight
         guard covered > 0, !inputs.isScrolledBack else { return Self(pan: 0, inputs: inputs) }
         let scale = max(inputs.scale, 1)
-        let limit = (min(covered, inputs.cursorRoom ?? covered) * scale).rounded(.down) / scale
+        let coveredGrid = max((inputs.gridBottom ?? inputs.canvasHeight) - inputs.areaHeight, 0)
+        let limit = (min(covered, coveredGrid, inputs.cursorRoom ?? covered) * scale).rounded(.down) / scale
         let fresh = min(
             (max((inputs.keptLine ?? inputs.canvasHeight) - inputs.areaHeight, 0) * scale).rounded() / scale,
             limit
@@ -207,6 +212,8 @@ struct GhosttyKeyboardSlide: Equatable {
               previous.inputs.canvasHeight == inputs.canvasHeight
         else { return Self(pan: fresh, inputs: inputs) }
         let held = min(previous.pan, limit)
+        // Between two pictures of the terminal there may be none for a moment.
+        guard inputs.keptLine != nil else { return Self(pan: held, inputs: inputs) }
         let isWithinHeldRows = held - fresh <= heldRows * inputs.rowHeight + 0.5 / scale
         return Self(pan: isWithinHeldRows ? max(fresh, held) : fresh, inputs: inputs)
     }
@@ -799,6 +806,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             areaHeight: areaHeight,
             canvasHeight: canvasHeight,
             keptLine: nil,
+            gridBottom: nil,
             cursorRoom: nil,
             rowHeight: 0,
             isScrolledBack: false,
@@ -817,10 +825,15 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                   bounds: CGRect(x: 0, y: 0, width: bounds.width, height: canvasHeight),
                   grid: grid,
                   cellMetrics: cell
-              ),
-              let rows = GhosttyIOSurfaceFrame.publishedRows(in: layer)
+              )
         else { return inputs }
+        // The grid's padding below its last row, under a row: a grid shorter than the canvas by more, as while a
+        // resize waits for the server, leaves empty canvas below it that isn't kept in view.
+        let belowGrid = max(canvasHeight - layout.origin.y - layout.canvasSize.height, 0)
+        let bottomMargin = belowGrid < layout.cellSize.height ? belowGrid : 0
+        inputs.gridBottom = layout.origin.y + layout.canvasSize.height + bottomMargin
         inputs.rowHeight = layout.cellSize.height
+        guard let rows = GhosttyIOSurfaceFrame.publishedRows(in: layer) else { return inputs }
         let cursor = rows.cursor.map {
             layer.convert(CGRect(x: 0, y: $0.lowerBound, width: 1, height: $0.upperBound - $0.lowerBound), to: self.layer)
         }
@@ -828,10 +841,6 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             layer.convert(CGRect(x: 0, y: $0 - 1, width: 1, height: 1), to: self.layer)
         }
         guard let lowest = [cursor, contentBottom].compactMap({ $0?.maxY }).max() else { return inputs }
-        // The grid's padding below its last row, under a row: a grid shorter than the canvas by more, as while a
-        // resize waits for the server, leaves empty canvas below it that isn't kept in view.
-        let belowGrid = max(canvasHeight - layout.origin.y - layout.canvasSize.height, 0)
-        let bottomMargin = belowGrid < layout.cellSize.height ? belowGrid : 0
         inputs.keptLine = lowest + bottomMargin
         inputs.cursorRoom = cursor.map { max($0.minY - layout.origin.y, 0) }
         return inputs
@@ -1212,7 +1221,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private func handleSurfaceTap(_ recognizer: UITapGestureRecognizer) {
         guard recognizer.state == .ended else { return }
         let point = recognizer.location(in: self)
-        guard let (surfaceID, surface, container) = visibleSurface(at: point) else {
+        guard let (surfaceID, surface, _) = visibleSurface(at: point) else {
             // The popup takes the input from a tap on its cells before its terminal draws there.
             if let popup = projection.popup, popupView.terminalContains(convert(point, to: popupView)) {
                 onSurfaceTap?(popup.id, true)
@@ -1234,9 +1243,6 @@ private final class GhosttyCompositeViewportContainerView: UIView,
             || visiblePaneCount == 1
             || projection.focusedSurfaceID == surfaceID
         let mouseCaptured = isMouseCaptured(surfaceID)
-        if shouldShowKeyboard, container.consumeMomentumCatchTap() == true {
-            return
-        }
         for action in GhosttySurfaceTapGesture.actions(
             forLocalPoint: recognizer.location(in: surface.view),
             mouseCaptured: mouseCaptured,
@@ -1529,7 +1535,11 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        _ = gestureRecognizer
+        // A touch that stops a scroll does nothing else, however long it stays, as in a scroll view.
+        if gestureRecognizer === surfaceTapRecognizer || gestureRecognizer === selectionLongPressRecognizer,
+           let (_, _, container) = visibleSurface(at: touch.location(in: self)), container.isScrollMoving {
+            return false
+        }
         guard let touchedView = touch.view else { return true }
         return !touchedView.isDescendant(of: startSelectionHandle)
             && !touchedView.isDescendant(of: endSelectionHandle)

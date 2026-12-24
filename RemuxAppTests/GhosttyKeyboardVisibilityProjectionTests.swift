@@ -601,4 +601,48 @@ final class GhosttyKeyboardVisibilityProjectionTests: XCTestCase {
 
         XCTAssertEqual(projection.action, .ignorePolicy)
     }
+
+    private func heights(_ steps: [(CGFloat, GhosttyKeyboardAreaReservation.Place?)]) -> [CGFloat] {
+        var reservation = GhosttyKeyboardAreaReservation()
+        return steps.map { live, place in
+            let height = reservation.height(live: live, in: place)
+            reservation.observe(live: live, in: place)
+            return height
+        }
+    }
+
+    private let place = GhosttyKeyboardAreaReservation.Place(
+        containerSize: CGSize(width: 393, height: 760),
+        bottomChromeHeight: 60
+    )
+
+    func testTheTextStaysWhereItIsWhenTheRowOfSuggestionsComesAndGoes() {
+        // Opened, a swiped word, the next key, another word, a delete.
+        XCTAssertEqual(
+            heights([(700, nil), (392, place), (365, place), (392, place), (365, place), (392, place)]),
+            [700, 392, 365, 365, 365, 365]
+        )
+    }
+
+    func testTheRowOfSuggestionsIsForgottenWithTheKeyboard() {
+        XCTAssertEqual(
+            heights([(392, place), (365, place), (392, place), (392, nil), (700, nil), (392, place)]),
+            [392, 365, 365, 392, 700, 392]
+        )
+        // Also when nothing says the keyboard goes, as under a sheet.
+        XCTAssertEqual(heights([(365, place), (700, place), (392, place)]), [365, 700, 392])
+    }
+
+    func testAnAreaThatGrowsForAnotherReasonIsFollowed() {
+        // The composer gets a line shorter, and the screen turns.
+        let composer = GhosttyKeyboardAreaReservation.Place(containerSize: place.containerSize, bottomChromeHeight: 40)
+        XCTAssertEqual(heights([(365, place), (385, composer)]), [365, 385])
+        let turned = GhosttyKeyboardAreaReservation.Place(
+            containerSize: CGSize(width: 760, height: 393),
+            bottomChromeHeight: 60
+        )
+        XCTAssertEqual(heights([(365, place), (400, turned)]), [365, 400])
+        // A much lower keyboard isn't one that lost its row.
+        XCTAssertEqual(heights([(300, place), (380, place)]), [300, 380])
+    }
 }

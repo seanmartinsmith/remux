@@ -114,6 +114,36 @@ struct GhosttyKeyboardVisibilityProjection: Equatable {
     }
 }
 
+/// Keeps the terminal's area as low as the keyboard has made it while the keyboard stays up. After a word swiped across
+/// the keys iOS lays a row of suggestions over them, and takes it away with the next key: given back each time, its
+/// height would move the text up and down with every word, and a program would redraw at other rows. So only the toolbar
+/// moves with the row, and the text goes up once.
+struct GhosttyKeyboardAreaReservation: Equatable {
+    /// What else the area's height depends on: a change of it is no row of suggestions, and ends the reservation.
+    struct Place: Equatable {
+        let containerSize: CGSize
+        let bottomChromeHeight: CGFloat
+    }
+
+    /// More than the row of suggestions takes. An area that grows by more has another keyboard under it, or none.
+    static let mostHeld: CGFloat = 60
+
+    private var place: Place?
+    private var height: CGFloat = 0
+
+    /// The height to show the terminal in, of the `live` height above the keyboard; `place` is nil while it is down.
+    func height(live: CGFloat, in place: Place?) -> CGFloat {
+        guard let place, place == self.place, live > height, live - height <= Self.mostHeld else { return live }
+        return height
+    }
+
+    /// Takes up the height shown.
+    mutating func observe(live: CGFloat, in place: Place?) {
+        height = height(live: live, in: place)
+        self.place = place
+    }
+}
+
 struct GhosttyKeyboardToggleProjection: Equatable {
     let previousMode: GhosttyKeyboardChromeMode
     let expectedMode: GhosttyKeyboardChromeMode

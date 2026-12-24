@@ -90,6 +90,7 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     @State private var bottomChromeReservation = GhosttyBottomChromeReservation()
     @State private var softwareKeyboardOverlapHeight: CGFloat = 0
     @State private var lastSoftwareKeyboardOverlapHeight: CGFloat = 0
+    @State private var keyboardAreaReservation = GhosttyKeyboardAreaReservation()
     @State private var terminalViewportCoordinator = GhosttyTerminalViewportCoordinator()
     @State private var terminalCoverPhase = GhosttyTerminalCoverPhase.visible
     @State private var isTerminalResponderFirstResponder = false
@@ -264,7 +265,17 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
 
                 GeometryReader { proxy in
                     // The area shown, above the toolbar, the composer and the keyboard.
-                    let terminalAreaSize = GhosttyTerminalViewportCoordinator.normalized(proxy.size)
+                    let keyboardPlace = softwareKeyboardOverlapHeight > 0
+                        ? GhosttyKeyboardAreaReservation.Place(
+                            containerSize: containerSize,
+                            bottomChromeHeight: bottomChromeHeight
+                        )
+                        : nil
+                    let liveAreaSize = GhosttyTerminalViewportCoordinator.normalized(proxy.size)
+                    let terminalAreaSize = CGSize(
+                        width: liveAreaSize.width,
+                        height: keyboardAreaReservation.height(live: liveAreaSize.height, in: keyboardPlace)
+                    )
                     let liveTerminalViewportSize = chrome.terminalSize
                     let terminalViewportSize = terminalViewportCoordinator.effectiveSize(
                         liveSize: liveTerminalViewportSize
@@ -457,6 +468,12 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                             liveTerminalViewportSize,
                             context: viewportTraceContext
                         )
+                    }
+                    .onChange(of: liveAreaSize.height) { _, height in
+                        keyboardAreaReservation.observe(live: height, in: keyboardPlace)
+                    }
+                    .onChange(of: keyboardPlace) { _, place in
+                        keyboardAreaReservation.observe(live: liveAreaSize.height, in: place)
                     }
                     .onChange(of: keyboardViewportRequest, initial: true) { _, request in
                         model.updateKeyboardViewport(request)

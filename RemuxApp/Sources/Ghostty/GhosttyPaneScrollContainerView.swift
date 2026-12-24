@@ -156,12 +156,6 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private var isPhysicsGestureActive = false
     private var isRecenteringPhysicsScroll = false
 
-    /// Set when a touch catches a live deceleration. The tap from that touch is
-    /// the catch, not a click, as in native scroll views; the composite
-    /// viewport's tap handler consumes it before forwarding mouse actions.
-    private var lastMomentumCatchAt: TimeInterval?
-    private static let momentumCatchTapWindow: TimeInterval = 0.4
-
     /// Per-route caps on reports per second of one gesture. An alt-screen-cursor tick is one cursor key moving
     /// one line, and a remote-history tick moves the server's history one line, which the server draws at its
     /// own frame rate however many ticks arrive, so fast flicks need a high cap. Mouse reports have a pace of
@@ -341,9 +335,6 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if scrollView === physicsScrollView {
-            if physicsScrollView.isDecelerating {
-                lastMomentumCatchAt = CACurrentMediaTime()
-            }
             beginPhysicsGesture()
             return
         }
@@ -411,11 +402,6 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         if scrollView === physicsScrollView {
-            // Deceleration ending while a touch is tracking means that
-            // touch caught the fling (a natural end has no touch).
-            if physicsScrollView.isTracking {
-                lastMomentumCatchAt = CACurrentMediaTime()
-            }
             landStepScroll(velocity: 0)
             endPhysicsGesture(phase: .ended)
             return
@@ -844,6 +830,8 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     private func grabStepScroll(on surface: GhosttyManagedSurface) {
         guard let layer = GhosttyIOSurfaceFrame.rendererLayer(in: surface.view.layer) else { return }
+        // What shows past the end of the text.
+        stepScrollView.backgroundColor = surface.view.backgroundColor
         stepScrollView.grab(
             layer: layer,
             cellPixels: Int(surface.controlSurface.currentSize().cell_height_px),
@@ -938,6 +926,7 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
         if let left {
             let velocity = left / GhosttyStepScroll.coastTime
+            if stepScrollView.bounce(velocity: velocity) { return haltPhysicsScroll() }
             guard stepScrollView.shouldLand(velocity: velocity) else { return }
             landStepScroll(velocity: velocity)
             haltPhysicsScroll()
@@ -1010,12 +999,10 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
         }
     }
 
-    /// True exactly once for the tap produced by a fling-catch touch;
-    /// consuming keeps an immediate deliberate follow-up tap clickable.
-    func consumeMomentumCatchTap(at now: TimeInterval = CACurrentMediaTime()) -> Bool {
-        guard let caughtAt = lastMomentumCatchAt else { return false }
-        lastMomentumCatchAt = nil
-        return now - caughtAt < Self.momentumCatchTapWindow
+    /// Whether the text moves on by itself, so that a touch now stops it and isn't one on the text, as in a scroll view.
+    var isScrollMoving: Bool {
+        scrollView.isDecelerating || isReturningToLiveRows
+            || physicsScrollView.isDecelerating || stepScrollView.isComingToRest
     }
 
     private func recenterPhysicsScrollIfIdle() {

@@ -12,6 +12,7 @@ final class GhosttyKeyboardSlideTests: XCTestCase {
         area: CGFloat = 459,
         canvas: CGFloat = 726,
         line: CGFloat?,
+        grid: CGFloat? = nil,
         room: CGFloat?,
         surface: Int = 0,
         scrolledBack: Bool = false
@@ -21,6 +22,7 @@ final class GhosttyKeyboardSlideTests: XCTestCase {
             areaHeight: area,
             canvasHeight: canvas,
             keptLine: line,
+            gridBottom: grid,
             cursorRoom: room,
             rowHeight: Self.row,
             isScrolledBack: scrolledBack,
@@ -102,6 +104,31 @@ final class GhosttyKeyboardSlideTests: XCTestCase {
         XCTAssertEqual(pans([shown, inputs(line: 600 - 2 * Self.row, room: 560, surface: 1)])[1], fresh)
         // The same inputs hold.
         XCTAssertEqual(pans([shown, lower])[1], 141)
+    }
+
+    /// iOS's row of suggestions makes the keyboard a row or two taller: the canvas moves up with it, and the program
+    /// redraws two rows shorter. What it had moved up was then few enough rows to be held.
+    func testAProgramThatRedrewAboveATallerKeyboardStandsAtTheTop() {
+        let before = 25 * Self.row, after = 23 * Self.row
+        let pans = pans([
+            inputs(area: 442, line: before, grid: before, room: 380),
+            inputs(area: 415, line: before, grid: before, room: 380),
+            inputs(area: 415, line: after, grid: after, room: 345),
+        ])
+        XCTAssertEqual(pans[0], 0)
+        XCTAssertEqual(pans[1], 26 + 2.0 / 3, accuracy: 0.0001)
+        XCTAssertEqual(pans[2], 0, "the rows above the keyboard stay cut off at the top")
+    }
+
+    func testAGridThatEndsAboveTheAreasBottomNeverSlides() {
+        XCTAssertEqual(pans([inputs(line: nil, grid: 441, room: nil)]), [0])
+        // A shell's grid reaches the canvas's bottom, and slides as far as its line needs.
+        XCTAssertEqual(pans([inputs(line: 600, grid: 726, room: 580)]), [141])
+    }
+
+    func testStaysPutWhileThereIsNoPictureForAMoment() {
+        XCTAssertEqual(pans([inputs(line: 440, room: 380), inputs(line: nil, room: nil)]), [0, 0])
+        XCTAssertEqual(pans([inputs(line: 600, room: 580), inputs(line: nil, room: nil)]), [141, 141])
     }
 
     func testRestsWhileTheSurfaceShowsItsHistory() {

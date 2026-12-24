@@ -69,6 +69,9 @@ final class GhosttyStepScrollView: UIView {
 
     var isActive: Bool { rendererLayer != nil }
 
+    /// Whether the text still visibly moves to its rest, with no finger on it.
+    var isComingToRest: Bool { isActive && scroll.isComingToRest(at: CACurrentMediaTime()) }
+
     /// Where the finger, and then its coast, has the text, in rows from where the scroll began.
     var finger: Double { scroll.finger }
 
@@ -108,6 +111,12 @@ final class GhosttyStepScrollView: UIView {
 
     func shouldLand(velocity: Double) -> Bool {
         scroll.shouldLand(velocity: velocity)
+    }
+
+    /// Whether a coast at `velocity` rows a second has got to the end of the program's text: the text goes past it and
+    /// comes back by itself.
+    func bounce(velocity: Double) -> Bool {
+        scroll.bounce(velocity: velocity, shown: lastShown, at: CACurrentMediaTime())
     }
 
     /// The finger let go, or its coast is ending at `velocity` rows a second.
@@ -288,7 +297,9 @@ final class GhosttyStepScrollView: UIView {
 
         let places = pictures.map(\.place)
         let wanted = scroll.position(at: now)
-        let available = min(max(wanted, Double(places.min() ?? 0)), Double(places.max() ?? 0))
+        let available = scroll.isPastEnd
+            ? wanted
+            : min(max(wanted, Double(places.min() ?? 0)), Double(places.max() ?? 0))
         // A jump that came late lets the text go further at once than the finger went: that is made up over a moment.
         late *= exp(-elapsed / (isCoasting ? Self.coastCatchUpTime : Self.catchUpTime))
         let gained = available - lastAvailable

@@ -168,6 +168,18 @@ final class GhosttyStepScrollTests: XCTestCase {
         }
     }
 
+    /// A touch on text that still moves stops it, and is no tap on it, also while the last rows of a coast are ours.
+    func testTheTextCountsAsMovingUntilItIsAllButAtRest() {
+        var program = Program()
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        scroll.arrive(program.rows(for: scroll.move(by: 20, at: 0), at: 0), at: 0)
+        XCTAssertFalse(scroll.isComingToRest(at: 0), "a finger holds it")
+        scroll.arrive(program.rows(for: scroll.land(velocity: 16, at: 0), at: 0), at: 0)
+        XCTAssertTrue(scroll.isComingToRest(at: 0.1))
+        XCTAssertTrue(scroll.isComingToRest(at: 0.5))
+        XCTAssertFalse(scroll.isComingToRest(at: 3))
+    }
+
     func testACoastLandsAheadAndKeepsItsSpeed() {
         for velocity in [16.0, 9, 5, -5, -9, -16] {
             var program = Program()
@@ -243,6 +255,82 @@ final class GhosttyStepScrollTests: XCTestCase {
         XCTAssertEqual(scroll.outstanding, 0)
         // The way back starts at once from there.
         XCTAssertLessThan(scroll.move(by: -1.1, at: 1.1), 0)
+    }
+
+    /// A coast at 100 rows a second whose program answers after 20 ms, with `end` rows of text left and the answer to what
+    /// was asked for from `lateFrom` on coming `late`. The result is where the text is in each picture, and when it bounced.
+    private func coast(
+        end: Int, lateFrom: TimeInterval = .infinity, late: TimeInterval = 0, link: TimeInterval = 0.02
+    ) -> (places: [Double], bounced: TimeInterval?, scroll: GhosttyStepScroll) {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        var answers: [(at: TimeInterval, rows: Int)] = []
+        var program = 0, left = 50.0, now = 0.0, places: [Double] = [], bounced: TimeInterval?
+        while now < 6 {
+            while let next = answers.first, next.at <= now {
+                if next.rows != 0 { scroll.arrive(next.rows, at: now) }
+                answers.removeFirst()
+            }
+            var reports = 0
+            if scroll.landing == nil {
+                let rows = left * (1 - exp(-1.0 / 120 / GhosttyStepScroll.coastTime))
+                left -= rows
+                reports = scroll.move(by: rows, left: left, at: now)
+                let velocity = left / GhosttyStepScroll.coastTime
+                let shown = min(scroll.finger, Double(scroll.arrived))
+                if scroll.bounce(velocity: velocity, shown: shown, at: now) {
+                    bounced = now
+                } else if scroll.shouldLand(velocity: velocity) {
+                    reports += scroll.land(velocity: velocity, at: now)
+                }
+            } else {
+                reports = scroll.send(at: now)
+            }
+            let rows = min(program + reports * 6, end) - program
+            program += rows
+            if reports != 0 { answers.append((now + link + (now >= lateFrom ? late : 0), rows)) }
+            let place = scroll.position(at: now)
+            places.append(scroll.isPastEnd ? place : min(place, Double(scroll.arrived)))
+            now += 1.0 / 120
+        }
+        return (places, bounced, scroll)
+    }
+
+    func testACoastGoesPastTheEndOfTheTextAndComesBack() throws {
+        for end in [24, 29, 31, 34] {
+            let (places, bounced, scroll) = coast(end: end)
+            let at = try XCTUnwrap(bounced, "it stopped dead at \(end)")
+            // iOS goes about 0.037 of the speed past it, and the text came at 100 rows a second less what the way took.
+            let furthest = try XCTUnwrap(places.max()) - Double(end)
+            XCTAssertGreaterThan(furthest, 1, "\(end)")
+            XCTAssertLessThan(furthest, 3.7, "\(end)")
+            let first = try XCTUnwrap(places.firstIndex { $0 > Double(end) - 0.5 })
+            XCTAssertLessThan(at - Double(first) / 120, 0.05, "it stood at the end of \(end) before it went on")
+            XCTAssertEqual(try XCTUnwrap(places.last), Double(end), accuracy: 0.01)
+            for (one, next) in zip(places, places.dropFirst()) where one > Double(end) - 12 {
+                XCTAssertLessThan(abs(next - one), 1.2, "it jumped at the end of \(end)")
+            }
+            XCTAssertEqual(scroll.requested, end, "it still waits for more")
+            XCTAssertTrue(scroll.isAtRest(at: 6))
+        }
+    }
+
+    func testACoastDoesntBounceWhereThereIsMoreText() {
+        XCTAssertNil(coast(end: 1_000).bounced)
+        XCTAssertNil(coast(end: 1_000, link: 0.15).bounced, "a slow link was taken for the end")
+        XCTAssertNil(coast(end: 1_000, lateFrom: 0.1, late: 0.04).bounced, "a late answer was taken for the end")
+    }
+
+    /// An answer so late that the text has run out is taken for the end; once it comes, the coast goes on all its way.
+    func testACoastGoesOnWhenTheAnswerWasOnlyLate() throws {
+        let (places, bounced, scroll) = coast(end: 1_000, lateFrom: 0.1, late: 0.25)
+        XCTAssertNotNil(bounced)
+        XCTAssertGreaterThan(try XCTUnwrap(places.last), 38, "the flick died")
+        XCTAssertTrue(scroll.isAtRest(at: 6))
+    }
+
+    func testAFlickThatIsNeverAnsweredDoesntBounce() {
+        // The Wi-Fi may be asleep, or the text was at its end from the start.
+        XCTAssertNil(coast(end: 0).bounced)
     }
 
     /// After a stall all of what was asked for comes in one picture, which has to share rows with the one before.

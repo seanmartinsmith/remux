@@ -110,6 +110,15 @@ struct GhosttyStepScroll {
     static let coastSlack: TimeInterval = 0.1
     /// A coast is brought to rest on one of the program's stops once this few rows are left.
     static let landingRows: Double = 8
+    /// A coast that has shown all the text there is, and waited this long for an answer, is at the end of the program's
+    /// text. It is asked for so far ahead that an answer has to be later than usual by more than that to be taken for one.
+    static let endTime: TimeInterval = 0.06
+    /// A link that carried nothing for this long may be asleep, as a phone's Wi-Fi is, and is late to wake up: what isn't
+    /// answered then says nothing about the text.
+    static let awakeTime: TimeInterval = 0.15
+    /// The time constant of the spring that takes a coast past the end and back, as in a scroll view: furthest after this
+    /// long, by the speed times this over e.
+    private static let bounceBackTime: Double = 0.1
     private static let restingTime: Double = 0.07
     private static let shortestLanding: Double = 0.15
     private static let longestLanding: Double = 0.6
@@ -137,6 +146,8 @@ struct GhosttyStepScroll {
     private var delay: TimeInterval = 0
     /// Where each report on its way takes the program, and when it was sent.
     private var asked: [(place: Int, time: TimeInterval)] = []
+    /// When the program's last picture came.
+    private var arrivedAt: TimeInterval = -.infinity
     /// The rows a turn's extra report moves a program that didn't pass one over.
     private var spare = 0
     /// Where the program was asked to be before the last turn, until a picture shows that it has turned: it may still get
@@ -151,11 +162,13 @@ struct GhosttyStepScroll {
         let time: Double
         /// Whether it starts from rest, not from the coast's speed.
         let fromRest: Bool
+        /// The speed in rows a second a coast met the end of the text with, to go past it and come back; 0 but for that.
+        var pastEnd: Double = 0
 
         func position(at now: TimeInterval) -> Double {
             let elapsed = max(0, now - start) / time
             let left = exp(-elapsed) * (fromRest ? 1 + elapsed : 1)
-            return Double(to) - (Double(to) - from) * left
+            return Double(to) - (Double(to) - from) * left + pastEnd * time * elapsed * exp(-elapsed)
         }
     }
 
@@ -264,6 +277,25 @@ struct GhosttyStepScroll {
         abs(velocity) * Self.coastTime <= Self.landingRows
     }
 
+    /// Whether the text goes past the program's end, or comes back from there.
+    var isPastEnd: Bool { landing.map { $0.pastEnd != 0 } ?? false }
+
+    /// Lets a coast at `velocity` rows a second go past the end of the program's text and come back, once the text
+    /// `shown` has got there. False when it hasn't. Text that is still catching up with a late jump comes to the end
+    /// slowly by itself.
+    mutating func bounce(velocity: Double, shown: Double, at now: TimeInterval) -> Bool {
+        guard landing == nil, let first = asked.first, Double(outstanding) * velocity > 0,
+              (finger - Double(arrived)) * velocity >= 0, abs(shown - Double(arrived)) < 1,
+              first.time - arrivedAt < Self.awakeTime,
+              now - max(first.time, arrivedAt) >= max(Self.endTime, delay * 1.5)
+        else { return false }
+        goal = requested
+        landing = Landing(
+            from: Double(arrived), to: arrived, start: now, time: Self.bounceBackTime, fromRest: true, pastEnd: velocity
+        )
+        return true
+    }
+
     /// The finger let go, or its coast is ending: the text goes on to the program's stop nearest to where it would have
     /// come to rest. The result is the reports that takes.
     mutating func land(velocity: Double, at now: TimeInterval) -> Int {
@@ -285,11 +317,13 @@ struct GhosttyStepScroll {
     /// The program's picture moved by `rows`.
     mutating func arrive(_ rows: Int, at now: TimeInterval) {
         let wasOutstanding = outstanding
+        if isPastEnd { goOn(at: now) }
         arrived += rows
+        arrivedAt = now
         if outstanding == 0 || rows.signum() == lastReport?.direction { turnedFrom = nil }
         while let first = asked.first, (arrived - first.place) * rows >= 0 {
             asked.removeFirst()
-            delay = delay * 0.5 + (now - first.time) * 0.5
+            delay = delay == 0 ? now - first.time : delay * 0.5 + (now - first.time) * 0.5
         }
         let beyond = arrived - requested
         let tookATurnsSpare = beyond * spare > 0
@@ -321,6 +355,11 @@ struct GhosttyStepScroll {
         return landing?.position(at: now) ?? finger
     }
 
+    /// Whether the text is on its way to rest and more than half a row from it.
+    func isComingToRest(at now: TimeInterval) -> Bool {
+        landing.map { abs($0.position(at: now) - Double($0.to)) > 0.5 } ?? false
+    }
+
     /// Whether the text has come to rest where the program's picture has it, and no answer to a report is to come.
     func isAtRest(at now: TimeInterval) -> Bool {
         guard let landing, outstanding == 0, !isShortOfGoal else { return false }
@@ -349,6 +388,15 @@ struct GhosttyStepScroll {
         return turns ? reports + direction : reports
     }
 
+    /// The answer was only late and there is more text: it goes on as its coast would have by itself.
+    private mutating func goOn(at now: TimeInterval) {
+        guard let landing else { return }
+        let position = landing.position(at: now)
+        let left = landing.pastEnd * Self.coastTime * exp(-(now - landing.start) / Self.coastTime)
+        goal = stop(at: position + left, coasting: left)
+        self.landing = Landing(from: position, to: goal, start: now, time: Self.coastTime, fromRest: false)
+    }
+
     /// Brings the text from `position` to where the program is, or will be with the reports that are left.
     private mutating func rest(from position: Double, at now: TimeInterval) {
         landing = Landing(from: position, to: goal, start: now, time: Self.restingTime, fromRest: true)
@@ -365,7 +413,7 @@ struct GhosttyStepScroll {
         requested = arrived
         goal = arrived
         (spare, turnedFrom) = (0, nil)
-        if landing != nil { rest(from: position, at: now) }
+        if landing != nil, !isPastEnd { rest(from: position, at: now) }
         if overshot || landing != nil {
             finger = landing == nil ? end : position
             turnedAt = finger
