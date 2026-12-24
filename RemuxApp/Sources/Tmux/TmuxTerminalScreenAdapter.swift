@@ -37,16 +37,21 @@ final class TmuxTerminalScreenAdapter: ObservableObject {
 
     private var subscriptions: [AnyCancellable] = []
 
+    /// The session's saved workspace, once there is a session (`GhosttyTerminalInputModeling.programBackKey`).
+    private(set) var programBackKey: UUID?
+
     /// Connects the adapter to a live session. Called once, right after the
     /// session is created.
     func activate(
         session: TmuxTerminalSession,
+        programBackKey: UUID? = nil,
         zoomMultipaneWindowsByDefault: Bool = false,
         initialViewportHandler: @escaping (CGSize, CGFloat, Bool) -> Void,
         keyboardViewportHandler: @escaping (GhosttyKeyboardViewportRequest?) -> Void = { _ in }
     ) {
         self.session = session
         self.controller = session.controller
+        self.programBackKey = programBackKey
         setZoomMultipaneWindowsByDefault(zoomMultipaneWindowsByDefault)
         self.initialViewportHandler = initialViewportHandler
         self.keyboardViewportHandler = keyboardViewportHandler
@@ -614,8 +619,6 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
         true
     }
 
-    var takesProgramBack: Bool { true }
-
     func canTakeProgramBack(in surfaceID: UUID) async -> Bool {
         guard isTransportWritable, let controller, let paneID = tmuxPaneID(for: surfaceID) else { return false }
         return await controller.canTakeProgramBack(paneID: paneID)
@@ -624,6 +627,11 @@ extension TmuxTerminalScreenAdapter: GhosttyTerminalScreenModeling {
     func takeProgramBack(in surfaceID: UUID) async -> Bool {
         guard isTransportWritable, let controller, let paneID = tmuxPaneID(for: surfaceID) else { return false }
         return await controller.takeProgramBack(paneID: paneID)
+    }
+
+    func hasTakenProgramBack(in surfaceID: UUID) async -> Bool {
+        guard isTransportWritable, let controller, let paneID = tmuxPaneID(for: surfaceID) else { return false }
+        return await controller.hasTakenProgramBack(paneID: paneID)
     }
 
     // MARK: tmux topology actions

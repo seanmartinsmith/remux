@@ -32,50 +32,60 @@ final class TerminalBackSwipeTests: XCTestCase {
     }
 
     func testLettingGoFarEnoughOrFastEnoughGoesBack() {
-        let goes = { (x: CGFloat, y: CGFloat, speed: CGFloat) in
-            TerminalBackSwipe.goes(travel: CGPoint(x: x, y: y), speed: speed)
-        }
-        XCTAssertTrue(goes(80, 0, 0))
-        XCTAssertFalse(goes(79, 0, 0), "let go early")
-        XCTAssertTrue(goes(30, 0, 1_000), "a flick")
-        XCTAssertTrue(goes(90, 0, -400), "where the sign is filled, whichever way the finger was moving")
-        XCTAssertFalse(goes(70, 0, -400))
-        XCTAssertFalse(goes(90, 100, 0), "turned into a scroll")
+        let goes = { (page: CGFloat, speed: CGFloat) in TerminalBackSwipe.goes(page: page, speed: speed, width: 400) }
+        XCTAssertTrue(goes(160, 0))
+        XCTAssertFalse(goes(150, 0), "let go early")
+        XCTAssertTrue(goes(45, 1_000), "a flick")
+        XCTAssertFalse(goes(80, 450), "a slow one")
+        XCTAssertFalse(goes(200, -900), "thrown back")
+    }
+
+    func testThePageBeneathComesInAtItsOwnPace() {
+        let start = TerminalBackMotion.beneath(page: 0, width: 400), end = TerminalBackMotion.beneath(page: 400, width: 400)
+        XCTAssertEqual(start.x, -120, accuracy: 0.01)
+        XCTAssertEqual(start.shade, 0.1, accuracy: 0.001)
+        XCTAssertEqual(end.x, 0, accuracy: 0.01)
+        XCTAssertEqual(end.shade, 0, accuracy: 0.001)
+        XCTAssertEqual(TerminalBackMotion.page(travel: 112), 100)
+        XCTAssertEqual(TerminalBackMotion.page(travel: 5), 0)
     }
 
     // MARK: Following a finger
 
     @MainActor
-    func testASwipeAsksShowsTheSignAndGoesBack() async {
+    func testThePageFollowsTheFingerAndGoes() async {
         let program = Program()
-        let (_, swipe) = interaction(program)
+        let (view, swipe) = interaction(program)
         drag(swipe, .began, 12)
         await program.settle()
         XCTAssertEqual(program.calls, ["asked"])
-        XCTAssertFalse(swipe.sign.isHidden)
-        XCTAssertFalse(swipe.sign.isFilled)
-        drag(swipe, .changed, 90)
-        XCTAssertTrue(swipe.sign.isFilled)
-        drag(swipe, .ended, 90)
-        await program.settle()
+        drag(swipe, .changed, 32)
+        XCTAssertEqual(swipe.transition?.pageX, 20)
+        XCTAssertTrue(swipe.transition?.superview === view)
+        drag(swipe, .changed, 200)
+        drag(swipe, .ended, 200)
+        await until { swipe.transition == nil }
         XCTAssertEqual(program.calls, ["asked", "went"])
+        XCTAssertFalse(view.subviews.contains { $0 is TerminalBackTransition })
     }
 
     @MainActor
     func testLettingGoEarlyChangesNothing() async {
         let program = Program()
-        let (_, swipe) = interaction(program)
+        let (view, swipe) = interaction(program)
         drag(swipe, .began, 12)
         await program.settle()
-        drag(swipe, .changed, 90)
-        drag(swipe, .changed, 40)
-        XCTAssertFalse(swipe.sign.isFilled)
-        drag(swipe, .ended, 40)
+        drag(swipe, .changed, 200)
+        drag(swipe, .changed, 60)
+        drag(swipe, .ended, 60)
+        await until { swipe.transition == nil }
         drag(swipe, .began, 12)
-        drag(swipe, .changed, 90)
-        drag(swipe, .cancelled, 90)
         await program.settle()
+        drag(swipe, .changed, 300)
+        drag(swipe, .cancelled, 300)
+        await until { swipe.transition == nil }
         XCTAssertEqual(program.calls, ["asked", "asked"])
+        XCTAssertFalse(view.subviews.contains { $0 is TerminalBackTransition })
     }
 
     @MainActor
@@ -88,18 +98,18 @@ final class TerminalBackSwipeTests: XCTestCase {
         drag(swipe, .began, 12)
         await program.settle()
         drag(swipe, .changed, 90)
-        XCTAssertTrue(swipe.sign.isHidden)
+        XCTAssertNil(swipe.transition)
         drag(swipe, .ended, 90)
         await program.settle()
         XCTAssertEqual(program.calls, ["asked"])
-        XCTAssertTrue(swipe.sign.isHidden)
+        XCTAssertNil(swipe.transition)
         XCTAssertEqual(windowSwipes, 1, "it is the swipe to the window before")
 
         drag(swipe, .began, 12)
         drag(swipe, .ended, 40)
         drag(swipe, .began, 45, speed: 700)
         drag(swipe, .ended, 45, speed: 700)
-        await program.settle()
+        await until { windowSwipes > 1 }
         XCTAssertEqual(windowSwipes, 2, "one let go early isn't, a flick is")
     }
 
@@ -107,9 +117,9 @@ final class TerminalBackSwipeTests: XCTestCase {
     func testAFlickOverBeforeTheAnswerGoesBack() async {
         let program = Program()
         let (_, swipe) = interaction(program)
-        drag(swipe, .began, 45, speed: 700)
-        drag(swipe, .ended, 45, speed: 700)
-        await program.settle()
+        drag(swipe, .began, 45, speed: 1_200)
+        drag(swipe, .ended, 45, speed: 1_200)
+        await until { program.calls == ["asked", "went"] }
         XCTAssertEqual(program.calls, ["asked", "went"])
     }
 
@@ -121,8 +131,21 @@ final class TerminalBackSwipeTests: XCTestCase {
         drag(swipe, .changed, 45, speed: 1_500)
         try? await Task.sleep(for: .seconds(TerminalBackSwipe.restingTime * 2))
         drag(swipe, .ended, 45, speed: 1_500)
-        await program.settle()
+        await until { swipe.transition == nil }
         XCTAssertEqual(program.calls, ["asked"])
+    }
+
+    @MainActor
+    func testAProgramThatStaysGetsItsPageBack() async {
+        let program = Program()
+        program.goes = false
+        let (view, swipe) = interaction(program)
+        drag(swipe, .began, 12)
+        await program.settle()
+        drag(swipe, .ended, 250)
+        await until { swipe.transition == nil }
+        XCTAssertEqual(program.calls, ["asked", "went"])
+        XCTAssertFalse(view.subviews.contains { $0 is TerminalBackTransition })
     }
 
     @MainActor
@@ -134,15 +157,43 @@ final class TerminalBackSwipeTests: XCTestCase {
         for _ in 0 ..< 2 {
             drag(swipe, .began, 12)
             await program.settle()
-            drag(swipe, .ended, 90)
+            drag(swipe, .ended, 200)
             await program.settle()
         }
         XCTAssertEqual(program.calls, ["asked", "went"])
+        await until { swipe.transition == nil }
+        await program.settle()
         XCTAssertEqual(windowSwipes, 0)
-        try? await Task.sleep(for: .seconds(TerminalBackSwipeInteraction.rest))
         drag(swipe, .began, 12)
         await program.settle()
         XCTAssertEqual(program.calls, ["asked", "went", "asked"])
+    }
+
+    // MARK: The page beneath
+
+    @MainActor
+    func testThePictureOutlivesTheApp() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let (first, second) = (UUID(), UUID())
+        let frame = GhosttyIOSurfaceFrame(width: 4, height: 3, bytesPerRow: 16, bytes: Data(repeating: 0x7f, count: 48))
+        let pictures = TerminalBackPictures(folder: folder)
+        pictures.keep(frame, first)
+        XCTAssertEqual(pictures.picture(first)?.width, 4)
+        XCTAssertNil(pictures.picture(second))
+        await pictures.work?.value
+
+        let next = TerminalBackPictures(folder: folder)
+        XCTAssertNil(next.picture(first))
+        next.load(first)
+        await next.work?.value
+        XCTAssertEqual(next.picture(first)?.height, 3)
+        next.keep(frame, second)
+        await next.work?.value
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["\(second.uuidString).png"], "only the last")
+        next.forget()
+        await next.work?.value
+        XCTAssertNil(next.picture(second))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 
     @MainActor
@@ -160,18 +211,22 @@ final class TerminalBackSwipeTests: XCTestCase {
     @MainActor
     private final class Program {
         var isOffered = true
+        var goes = true
         private(set) var calls: [String] = []
+        private let key = UUID()
 
         var back: TerminalProgramBack {
             TerminalProgramBack(
+                key: key,
                 isOffered: { @MainActor _ in
                     self.calls.append("asked")
                     return self.isOffered
                 },
                 go: { @MainActor _ in
                     self.calls.append("went")
-                    return true
-                }
+                    return self.goes
+                },
+                isThere: { @MainActor _ in self.calls.last == "went" }
             )
         }
 
@@ -182,10 +237,20 @@ final class TerminalBackSwipeTests: XCTestCase {
     }
 
     @MainActor
+    private func until(_ condition: () -> Bool) async {
+        for _ in 0 ..< 200 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(condition())
+    }
+
+    @MainActor
     private func interaction(_ program: Program?) -> (UIView, TerminalBackSwipeInteraction) {
         let view = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 700))
+        // The interaction doesn't hold it, and without it there is no width to be over.
+        addTeardownBlock { @MainActor in _ = view }
         let surface = UUID()
-        let swipe = TerminalBackSwipeInteraction(view: view) { _ in surface }
+        let swipe = TerminalBackSwipeInteraction(view: view, pictures: TerminalBackPictures(folder: nil), scene: .init(
+            page: { UIView() }, surfaceID: { _ in surface }, picture: { _ in nil }, colors: { (.black, .gray) }
+        ))
         swipe.programBack = program?.back
         return (view, swipe)
     }

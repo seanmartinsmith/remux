@@ -215,17 +215,20 @@ protocol GhosttyTerminalInputModeling: ObservableObject {
         selected: GhosttyLongPressSelection
     ) async -> Bool
 
-    /// Whether the backend can find a way back in the program a surface shows, for the swipe from the terminal's left
-    /// edge (`TerminalProgramBack`).
-    var takesProgramBack: Bool { get }
+    /// The session's key (`TerminalProgramBack`) where the backend can find a way back in the program a surface shows, for
+    /// the swipe from the terminal's left edge; nil where it can't.
+    var programBackKey: UUID? { get }
     func canTakeProgramBack(in surfaceID: UUID) async -> Bool
     func takeProgramBack(in surfaceID: UUID) async -> Bool
+    /// Whether the program shows the screen the way back leads to.
+    func hasTakenProgramBack(in surfaceID: UUID) async -> Bool
 }
 
 extension GhosttyTerminalInputModeling {
-    var takesProgramBack: Bool { false }
+    var programBackKey: UUID? { nil }
     func canTakeProgramBack(in surfaceID: UUID) async -> Bool { false }
     func takeProgramBack(in surfaceID: UUID) async -> Bool { false }
+    func hasTakenProgramBack(in surfaceID: UUID) async -> Bool { false }
 
     func selectedText(in surfaceID: UUID) async -> String? {
         await selectedText(in: surfaceID, reportResult: true)

@@ -1008,8 +1008,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
     }
 
     private var programBack: TerminalProgramBack? {
-        guard model.takesProgramBack else { return nil }
+        guard let key = model.programBackKey else { return nil }
         return TerminalProgramBack(
+            key: key,
             isOffered: { await model.canTakeProgramBack(in: $0) },
             go: { surfaceID in
                 // What the keyboard still holds belongs to the screen that is left.
@@ -1017,7 +1018,8 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                     for: .finish(preservingModifiers: true)
                 ) != .refused else { return false }
                 return await model.takeProgramBack(in: surfaceID)
-            }
+            },
+            isThere: { await model.hasTakenProgramBack(in: $0) }
         )
     }
 

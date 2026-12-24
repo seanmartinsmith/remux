@@ -17,6 +17,15 @@ enum TmuxProgramBack {
         "send-keys -N '#{?\(isOffered),1,0}' -t %\(paneID.rawValue) C-z"
     }
 
+    /// Answers 1 while the program shows the list.
+    static func arrivalQuery(paneID: TmuxPaneID) -> String {
+        "display-message -p -t %\(paneID.rawValue) '\(hasArrived)'"
+    }
+
+    private static let hasArrived = all([
+        "#{m:*claude agents*,#{pane_start_command}}", "#{alternate_on}", "#{m:*claude agents*,#{pane_title}}",
+    ])
+
     private static let isOffered = all([
         // The pane was made to show the list. One where it was typed into a shell can't be told from one where a session
         // of its own was, which Ctrl+Z would suspend.

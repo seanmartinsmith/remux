@@ -111,6 +111,7 @@ final class TmuxScreenModel: ObservableObject {
         self.session = session
         terminalScreenAdapter.activate(
             session: session,
+            programBackKey: target.workspace.id,
             zoomMultipaneWindowsByDefault: currentTerminalSettings.zoomMultipaneWindowsByDefault,
             initialViewportHandler: { [weak self] size, scale, claimActiveViewport in
                 self?.prepareInitialViewport(

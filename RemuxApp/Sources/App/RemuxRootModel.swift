@@ -2529,6 +2529,7 @@ final class RemuxRootModel: ObservableObject {
             herdrCoreAgents.drop(id)
             herdrNotifications.retire(.computer(id))
             try await dependencies.profileRepository.deleteServer(id: id)
+            TerminalBackPictures.shared.forget()
             try dependencies.trustedHostStore.deleteIdentity(for: id)
             var snapshot = try await dependencies.profileRepository.loadSnapshot()
             if let identityID = deletedServer?.identityID,
@@ -2592,6 +2593,7 @@ final class RemuxRootModel: ObservableObject {
         }
         do {
             try await dependencies.profileRepository.deleteWorkspace(id: id)
+            TerminalBackPictures.shared.forget()
             updateLibrary(try await dependencies.profileRepository.loadSnapshot())
         } catch {
             deleteFailure = SessionDeleteFailure(

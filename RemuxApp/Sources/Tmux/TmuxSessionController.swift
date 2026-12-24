@@ -1211,6 +1211,11 @@ final class TmuxSessionController: @unchecked Sendable {
         await answer(to: TmuxProgramBack.command(paneID: paneID)) != nil
     }
 
+    /// Whether the pane's program shows the screen its way back leads to.
+    func hasTakenProgramBack(paneID: TmuxPaneID) async -> Bool {
+        await answer(to: TmuxProgramBack.arrivalQuery(paneID: paneID))?.trimmingCharacters(in: .newlines) == "1"
+    }
+
     private func answer(to command: String) async -> String? {
         await withCheckedContinuation { continuation in
             queue.async { [self] in

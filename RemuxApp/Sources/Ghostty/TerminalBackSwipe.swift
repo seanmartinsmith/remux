@@ -2,10 +2,14 @@ import UIKit
 
 /// The way back that a backend finds in the program a surface shows, to the screen it was opened from.
 struct TerminalProgramBack {
+    /// The session the program runs in, under which a picture of that screen is kept.
+    let key: UUID
     /// Whether the program can go back now. Asking changes nothing.
     let isOffered: (UUID) async -> Bool
     /// Takes it back. False when it was left as it is.
     let go: (UUID) async -> Bool
+    /// Whether it shows the screen that going back leads to. Asking changes nothing.
+    let isThere: (UUID) async -> Bool
 }
 
 /// When a drag from the terminal's left edge is a swipe back. A drag's travel is from where the finger touched down:
@@ -13,12 +17,12 @@ struct TerminalProgramBack {
 enum TerminalBackSwipe {
     /// How far from the edge a swipe starts, the margin included. Everything further in is left to the terminal.
     static let edgeWidth: CGFloat = 24
-    /// How far it has to go for letting go to take the program back.
-    static let distance: CGFloat = 80
     /// How long a flick's speed counts for on top of its travel.
     private static let projectedTime: CGFloat = 0.15
     /// A finger that hasn't moved for this long rests, though UIKit still gives the speed it had.
     static let restingTime: TimeInterval = 0.1
+    /// How far a swipe between windows has to go.
+    private static let windowDistance: CGFloat = 80
     /// How much further to the right than up or down. Scroll views begin up to 60 degrees off their own axis, 1.73 times,
     /// so no drag is both.
     private static let slope: CGFloat = 1.75
@@ -29,18 +33,38 @@ enum TerminalBackSwipe {
         travel.x > 0 && travel.x >= abs(travel.y) * slope
     }
 
-    /// Whether letting go here takes the program back: `speed` is to the right, for a flick.
-    static func goes(travel: CGPoint, speed: CGFloat = 0) -> Bool {
-        abs(travel.y) < travel.x && travel.x + max(speed, 0) * projectedTime >= distance
+    /// Whether letting go with the page this far over takes the program back: `speed` is to the right, for a flick.
+    static func goes(page: CGFloat, speed: CGFloat, width: CGFloat) -> Bool {
+        page + speed * projectedTime >= width * TerminalBackMotion.turningPoint
+    }
+
+    static func switchesWindow(travel: CGPoint, speed: CGFloat) -> Bool {
+        abs(travel.y) < travel.x && travel.x + max(speed, 0) * projectedTime >= windowDistance
     }
 }
 
-/// Follows a swipe back over `view`: asks whether there is a way back as it begins, shows a sign while there is, and goes
-/// back when the finger lets go far enough in.
+/// Follows a swipe back over `view`: asks whether there is a way back as a finger comes down at the edge, moves the page
+/// with it while there is, and goes back when it lets go far enough over or flicks.
 @MainActor
 final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate {
+    /// What the swipe moves, from the view it runs over.
+    struct Scene {
+        /// A copy of all that is on screen now; nil when there is none to be had, and the program goes back without a page.
+        let page: () -> UIView?
+        /// The surface a touch at a point reaches.
+        let surfaceID: (CGPoint) -> UUID?
+        /// Where a surface has its picture, in the view, and the layer that shows it.
+        let picture: (UUID) -> (layer: CALayer, frame: CGRect)?
+        /// The page's own color, and that of the line at its edge.
+        let colors: () -> (background: UIColor, edge: UIColor)
+    }
+
     var programBack: TerminalProgramBack? {
         didSet {
+            if programBack?.key != oldValue?.key {
+                mayBeThere = true
+                if let key = programBack?.key { pictures.load(key) }
+            }
             guard (programBack != nil) != recognizer.isEnabled else { return }
             recognizer.isEnabled = programBack != nil
         }
@@ -51,42 +75,58 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
     /// Called for a swipe that would have gone back where there is no way back.
     var onNoWayBack: (() -> Void)?
 
-    /// The program takes a moment to show where it went, and a second swipe in that time was meant for where it was.
-    static let rest: TimeInterval = 0.5
+    /// How long the program may take to show where it went before its own picture is shown whatever it is.
+    static let arrivalTime: TimeInterval = 1.5
+    /// How long what the backend has already told takes to be drawn, at most.
+    private static let drawingTime: TimeInterval = 0.08
 
-    let sign = TerminalBackSwipeSign()
     let recognizer = UIPanGestureRecognizer()
+    private(set) var transition: TerminalBackTransition?
     private weak var view: UIView?
-    private let surfaceID: (CGPoint) -> UUID?
+    private let scene: Scene
+    private let pictures: TerminalBackPictures
 
     private struct Swipe {
+        let id = UUID()
         let surfaceID: UUID
         let answer: Task<Bool, Never>
-        /// Nil until the backend has answered.
-        var isOffered: Bool?
         var travel = CGPoint.zero
         var speed: CGFloat = 0
         var movedAt: TimeInterval = 0
-        var y: CGFloat = 0
     }
 
     private var touchedDownAt = CGPoint.zero
+    private var asked: (surfaceID: UUID, answer: Task<Bool, Never>)?
     private var swipe: Swipe?
     private var isGoing = false
-    private var restsUntil: TimeInterval = 0
+    /// Whether the program may show the screen that going back leads to, so that a picture of it is worth taking.
+    private var mayBeThere = true
+    private var leaving: NSObjectProtocol?
 
-    /// `surfaceID` is the surface a touch at a point of `view` reaches.
-    init(view: UIView, surfaceID: @escaping (CGPoint) -> UUID?) {
+    init(view: UIView, pictures: TerminalBackPictures = .shared, scene: Scene) {
         self.view = view
-        self.surfaceID = surfaceID
+        self.scene = scene
+        self.pictures = pictures
         super.init()
         recognizer.maximumNumberOfTouches = 1
         recognizer.isEnabled = false
         recognizer.delegate = self
         recognizer.addTarget(self, action: #selector(handlePan(_:)))
         view.addGestureRecognizer(recognizer)
-        view.addSubview(sign)
+        leaving = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keepPictureBeforeLeaving() }
+        }
     }
+
+    deinit {
+        MainActor.assumeIsolated {
+            if let leaving { NotificationCenter.default.removeObserver(leaving) }
+        }
+    }
+
+    private var width: CGFloat { view?.bounds.width ?? 0 }
 
     // MARK: Following the finger
 
@@ -95,90 +135,158 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         follow(recognizer.state, to: recognizer.location(in: view), speed: recognizer.velocity(in: view).x)
     }
 
+    /// A finger came down, which may take the program to another screen. At the edge it may be a swipe, and the answer to
+    /// whether there is a way back is under way before it moves.
     func touchDown(at point: CGPoint) {
+        guard !isGoing, let programBack, let surfaceID = scene.surfaceID(point) else { return }
+        keepPicture(of: surfaceID)
+        guard TerminalBackSwipe.startsAtEdge(point.x) else { return }
         touchedDownAt = point
+        asked = (surfaceID, Task { await programBack.isOffered(surfaceID) })
     }
 
     func follow(_ state: UIGestureRecognizer.State, to point: CGPoint, speed: CGFloat) {
         if state == .began { begin() }
+        guard swipe != nil else { return }
         let now = CACurrentMediaTime()
         let isResting = state == .ended && now - (swipe?.movedAt ?? now) > TerminalBackSwipe.restingTime
-        swipe?.travel = travel(to: point)
+        swipe?.travel = CGPoint(x: point.x - touchedDownAt.x, y: point.y - touchedDownAt.y)
         swipe?.speed = isResting ? 0 : speed
         swipe?.movedAt = now
-        swipe?.y = point.y
         switch state {
-        case .began, .changed: showSign()
+        case .began, .changed: movePage()
         case .ended: end()
-        default:
-            swipe = nil
-            sign.leave()
+        default: letGo()
         }
-    }
-
-    private func travel(to point: CGPoint) -> CGPoint {
-        CGPoint(x: point.x - touchedDownAt.x, y: point.y - touchedDownAt.y)
     }
 
     /// A swipe while the last one is still going back does nothing.
     private func begin() {
-        guard let programBack, !isGoing, CACurrentMediaTime() >= restsUntil,
-              let surfaceID = surfaceID(touchedDownAt)
-        else { return }
-        let answer = Task { await programBack.isOffered(surfaceID) }
-        swipe = Swipe(surfaceID: surfaceID, answer: answer)
+        guard !isGoing, let asked else { return }
+        self.asked = nil
+        // One that is still coming to rest gives way.
+        transition?.remove()
+        transition = nil
+        let swipe = Swipe(surfaceID: asked.surfaceID, answer: asked.answer)
+        self.swipe = swipe
         Task {
-            let isOffered = await answer.value
-            guard swipe?.answer == answer else { return }
-            swipe?.isOffered = isOffered
-            showSign()
+            guard await swipe.answer.value, self.swipe?.id == swipe.id else { return }
+            transition = makeTransition(for: swipe.surfaceID)
+            movePage()
         }
     }
 
-    /// There is no sign where there is no way back.
-    private func showSign() {
-        guard let swipe, swipe.isOffered == true else { return }
-        sign.show(
-            progress: swipe.travel.x / TerminalBackSwipe.distance,
-            goes: TerminalBackSwipe.goes(travel: swipe.travel),
-            y: swipe.y
-        )
+    /// There is no page to move where there is no way back.
+    private func movePage() {
+        guard let swipe, let transition else { return }
+        transition.move(to: TerminalBackMotion.page(travel: swipe.travel.x))
+    }
+
+    private func letGo() {
+        guard let swipe else { return }
+        self.swipe = nil
+        guard let transition else { return }
+        Task {
+            await transition.putBack(speed: swipe.speed)
+            transition.remove()
+            if self.transition === transition { self.transition = nil }
+        }
     }
 
     /// A flick can be over before the backend has answered, so it waits for that here.
     private func end() {
-        guard let swipe, let programBack, TerminalBackSwipe.goes(travel: swipe.travel, speed: swipe.speed) else {
-            swipe = nil
-            return sign.leave()
-        }
+        guard let swipe, let programBack else { return }
+        let page = TerminalBackMotion.page(travel: swipe.travel.x)
+        let goes = TerminalBackSwipe.goes(page: page, speed: swipe.speed, width: width)
+        guard goes || (transition == nil && TerminalBackSwipe.switchesWindow(travel: swipe.travel, speed: swipe.speed))
+        else { return letGo() }
         self.swipe = nil
         isGoing = true
         Task {
-            let isOffered = await swipe.answer.value
-            let went = isOffered ? await programBack.go(swipe.surfaceID) : false
-            isGoing = false
-            if went {
-                restsUntil = CACurrentMediaTime() + Self.rest
-                Haptic.tap()
-                sign.confirm(y: swipe.y)
-            } else {
-                sign.leave()
-                if !isOffered { onNoWayBack?() }
+            defer { isGoing = false }
+            guard await swipe.answer.value else {
+                if TerminalBackSwipe.switchesWindow(travel: swipe.travel, speed: swipe.speed) { onNoWayBack?() }
+                return
             }
+            guard goes else { return letGoOfPage() }
+            let transition = transition ?? makeTransition(for: swipe.surfaceID)
+            self.transition = transition
+            transition?.move(to: page)
+            async let slidOut: Void? = transition?.finish(speed: swipe.speed)
+            if await programBack.go(swipe.surfaceID) {
+                await arrival(of: programBack, in: swipe.surfaceID)
+                await slidOut
+                mayBeThere = true
+                keepPicture(of: swipe.surfaceID)
+                await transition?.reveal()
+            } else {
+                await transition?.putBack(speed: 0)
+            }
+            letGoOfPage()
         }
+    }
+
+    private func letGoOfPage() {
+        transition?.remove()
+        transition = nil
+    }
+
+    /// Until the terminal shows the screen the program went back to.
+    private func arrival(of programBack: TerminalProgramBack, in surfaceID: UUID) async {
+        let deadline = CACurrentMediaTime() + Self.arrivalTime
+        while CACurrentMediaTime() < deadline, !(await programBack.isThere(surfaceID)) {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        try? await Task.sleep(for: .seconds(Self.drawingTime))
+    }
+
+    private func makeTransition(for surfaceID: UUID) -> TerminalBackTransition? {
+        guard let view, let page = scene.page() else { return nil }
+        let transition = TerminalBackTransition(frame: view.bounds, page: page, colors: scene.colors())
+        if let programBack, let (layer, frame) = scene.picture(surfaceID), let image = pictures.picture(programBack.key),
+           let size = GhosttyIOSurfaceFrame.dimensions(in: layer), size == (image.width, image.height) {
+            transition.showBeneath(image, at: frame)
+        }
+        view.addSubview(transition)
+        return transition
+    }
+
+    // MARK: The page beneath
+
+    /// Keeps what the surface shows now if that is the screen going back leads to. It is copied first: the answer comes
+    /// from before the touch, or the leave, has changed anything.
+    private func keepPicture(of surfaceID: UUID) {
+        guard mayBeThere, let programBack, let (layer, _) = scene.picture(surfaceID),
+              let frame = try? GhosttyIOSurfaceFrame.read(from: layer)
+        else { return }
+        Task {
+            let isThere = await programBack.isThere(surfaceID)
+            guard self.programBack?.key == programBack.key else { return }
+            mayBeThere = isThere
+            if isThere { pictures.keep(frame, programBack.key) }
+        }
+    }
+
+    private func keepPictureBeforeLeaving() {
+        guard !isGoing, let view, view.window != nil,
+              let surfaceID = scene.surfaceID(CGPoint(x: view.bounds.midX, y: view.bounds.midY))
+        else { return }
+        keepPicture(of: surfaceID)
     }
 
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         let point = touch.location(in: view)
-        guard TerminalBackSwipe.startsAtEdge(point.x), !(touch.view is GhosttySelectionHandleView) else { return false }
         if recognizer.numberOfTouches == 0 { touchDown(at: point) }
-        return true
+        return TerminalBackSwipe.startsAtEdge(point.x) && !(touch.view is GhosttySelectionHandleView)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        TerminalBackSwipe.shouldBegin(travel: travel(to: recognizer.location(in: view)))
+        let point = recognizer.location(in: view)
+        return TerminalBackSwipe.shouldBegin(
+            travel: CGPoint(x: point.x - touchedDownAt.x, y: point.y - touchedDownAt.y)
+        )
     }
 
     /// Scrolling doesn't wait: it begins on no drag that this does, and a thumb resting on the edge would hold it up.
@@ -187,92 +295,5 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         otherGestureRecognizer === windowSwipe
-    }
-}
-
-/// The arrow that comes in from the edge beside the finger, and fills once letting go goes back.
-final class TerminalBackSwipeSign: UIView {
-    private static let size: CGFloat = 40
-    private static let inset: CGFloat = 8
-
-    private let arrow = UIImageView(image: UIImage(
-        systemName: "chevron.left",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
-    ))
-    private(set) var isFilled = false
-    private var isLeaving = false
-
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
-        isUserInteractionEnabled = false
-        isHidden = true
-        layer.cornerRadius = Self.size / 2
-        arrow.contentMode = .center
-        arrow.frame = bounds
-        addSubview(arrow)
-        fill(false)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    /// `progress` is 1 where it is fully in.
-    func show(progress: CGFloat, goes: Bool, y: CGFloat) {
-        if isLeaving {
-            layer.removeAllAnimations()
-            isLeaving = false
-        }
-        place(progress: progress, y: y)
-        alpha = 1
-        transform = .identity
-        if isHidden {
-            isHidden = false
-            fill(goes)
-        } else if goes != isFilled {
-            UIView.animate(withDuration: 0.12) { self.fill(goes) }
-        }
-    }
-
-    /// Letting go here changes nothing.
-    func leave() {
-        guard !isHidden, !isLeaving else { return }
-        animateAway { self.center.x = -Self.size / 2 }
-    }
-
-    /// The program went back, also after a flick too quick for the sign to have come in.
-    func confirm(y: CGFloat) {
-        show(progress: 1, goes: true, y: y)
-        animateAway {
-            self.alpha = 0
-            self.transform = CGAffineTransform(scaleX: 1.3, y: 1.3)
-        }
-    }
-
-    private func animateAway(_ changes: @escaping () -> Void) {
-        isLeaving = true
-        UIView.animate(withDuration: 0.25, delay: 0, options: .curveEaseOut, animations: changes) { finished in
-            // Not finished, another swipe has brought it back.
-            guard finished else { return }
-            self.isHidden = true
-            self.isLeaving = false
-        }
-    }
-
-    private func place(progress: CGFloat, y: CGFloat) {
-        let hidden = -Self.size / 2
-        let shown = Self.inset + Self.size / 2
-        let height = superview?.bounds.height ?? 0
-        center = CGPoint(
-            x: hidden + (shown - hidden) * min(max(progress, 0), 1),
-            y: min(max(y, shown), max(height - shown, shown))
-        )
-    }
-
-    private func fill(_ isFilled: Bool) {
-        self.isFilled = isFilled
-        backgroundColor = isFilled ? RemuxAccent.uiFill : .secondarySystemBackground
-        arrow.tintColor = isFilled ? RemuxAccent.uiOnFill : .secondaryLabel
     }
 }

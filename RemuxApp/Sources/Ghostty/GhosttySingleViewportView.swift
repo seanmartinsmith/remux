@@ -224,10 +224,18 @@ private final class GhosttyCompositeViewportHostView: UIView {
     let viewport = GhosttyCompositeViewportContainerView()
     /// Over the margins too, where a swipe from the edge of a phone held upright starts.
     private(set) lazy var backSwipe: TerminalBackSwipeInteraction = {
-        let swipe = TerminalBackSwipeInteraction(view: self) { [weak self] point in
-            guard let self, let inside = pointInViewport(beside: point) else { return nil }
-            return viewport.surfaceID(at: inside)
-        }
+        let swipe = TerminalBackSwipeInteraction(view: self, scene: TerminalBackSwipeInteraction.Scene(
+            page: { [weak self] in self?.snapshotView(afterScreenUpdates: false) },
+            surfaceID: { [weak self] point in
+                guard let self, let inside = pointInViewport(beside: point) else { return nil }
+                return viewport.surfaceID(at: inside)
+            },
+            picture: { [weak self] surfaceID in
+                guard let self, let layer = viewport.rendererLayer(of: surfaceID) else { return nil }
+                return (layer, layer.convert(layer.bounds, to: self.layer))
+            },
+            colors: { [weak self] in (self?.backgroundColor ?? .black, self?.viewport.separatorColor ?? .separator) }
+        ))
         swipe.windowSwipe = viewport.panRecognizer
         swipe.onNoWayBack = { [weak self] in self?.viewport.swipeToPreviousWindow() }
         return swipe
@@ -378,7 +386,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     private let linesView = GhosttyPaneLinesUIView()
     /// The backend's popup, in front of the panes while it shows, and behind the selection's handles.
     private let popupView = GhosttyTerminalPopupFrameView()
-    private var separatorColor = UIColor.clear
+    private(set) var separatorColor = UIColor.clear
     private var trackpadDriver: GhosttyKeyboardCursorTrackpadDriver?
 
     private var onSurfaceTap: ((UUID, Bool) -> Void)?
@@ -1551,6 +1559,11 @@ private final class GhosttyCompositeViewportContainerView: UIView,
 
     func surfaceID(at point: CGPoint) -> UUID? {
         visibleSurface(at: point)?.0
+    }
+
+    /// The layer that shows a surface's picture.
+    func rendererLayer(of surfaceID: UUID) -> CALayer? {
+        surfaceLookup.managedSurface(for: surfaceID).flatMap { GhosttyIOSurfaceFrame.rendererLayer(in: $0.view.layer) }
     }
 
     /// The surface a touch at `point` reaches: while the backend shows a popup, only the popup's, on its cells.
