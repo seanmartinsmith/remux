@@ -21,6 +21,8 @@ enum TerminalBackSwipe {
     private static let projectedTime: CGFloat = 0.15
     /// A finger that hasn't moved for this long rests, though UIKit still gives the speed it had.
     static let restingTime: TimeInterval = 0.1
+    /// A drag over sooner than this is a flick, and may have too few movements for UIKit to tell its speed.
+    private static let flickTime: TimeInterval = 0.15
     /// How far a swipe between windows has to go.
     private static let windowDistance: CGFloat = 80
     /// How much further to the right than up or down. Scroll views begin up to 60 degrees off their own axis, 1.73 times,
@@ -36,6 +38,12 @@ enum TerminalBackSwipe {
     /// Whether letting go with the page this far over takes the program back: `speed` is to the right, for a flick.
     static func goes(page: CGFloat, speed: CGFloat, width: CGFloat) -> Bool {
         page + speed * projectedTime >= width * TerminalBackMotion.turningPoint
+    }
+
+    /// The speed a finger lets go with, `time` after it came down: over a whole flick when that is more than UIKit says.
+    static func speed(_ speed: CGFloat, travel: CGFloat, time: TimeInterval) -> CGFloat {
+        guard speed >= 0, time > 0, time < flickTime else { return speed }
+        return max(speed, travel / time)
     }
 
     static func switchesWindow(travel: CGPoint, speed: CGFloat) -> Bool {
@@ -96,6 +104,7 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
     }
 
     private var touchedDownAt = CGPoint.zero
+    private var touchedDownTime: TimeInterval = 0
     private var asked: (surfaceID: UUID, answer: Task<Bool, Never>)?
     private var swipe: Swipe?
     private var isGoing = false
@@ -142,6 +151,7 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         keepPicture(of: surfaceID)
         guard TerminalBackSwipe.startsAtEdge(point.x) else { return }
         touchedDownAt = point
+        touchedDownTime = CACurrentMediaTime()
         asked = (surfaceID, Task { await programBack.isOffered(surfaceID) })
     }
 
@@ -151,7 +161,9 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         let now = CACurrentMediaTime()
         let isResting = state == .ended && now - (swipe?.movedAt ?? now) > TerminalBackSwipe.restingTime
         swipe?.travel = CGPoint(x: point.x - touchedDownAt.x, y: point.y - touchedDownAt.y)
-        swipe?.speed = isResting ? 0 : speed
+        swipe?.speed = isResting ? 0 : TerminalBackSwipe.speed(
+            speed, travel: point.x - touchedDownAt.x, time: now - touchedDownTime
+        )
         swipe?.movedAt = now
         switch state {
         case .began, .changed: movePage()
@@ -198,6 +210,10 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         guard let swipe, let programBack else { return }
         let page = TerminalBackMotion.page(travel: swipe.travel.x)
         let goes = TerminalBackSwipe.goes(page: page, speed: swipe.speed, width: width)
+        GhosttyRuntimeTrace.perf(
+            "backswipe.end page=\(Int(page)) speed=\(Int(swipe.speed)) width=\(Int(width)) goes=\(goes) "
+                + "after=\(Int((CACurrentMediaTime() - touchedDownTime) * 1_000))ms"
+        )
         guard goes || (transition == nil && TerminalBackSwipe.switchesWindow(travel: swipe.travel, speed: swipe.speed))
         else { return letGo() }
         self.swipe = nil

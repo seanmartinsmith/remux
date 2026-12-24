@@ -40,6 +40,13 @@ final class TerminalBackSwipeTests: XCTestCase {
         XCTAssertFalse(goes(200, -900), "thrown back")
     }
 
+    func testAFlickHasTheSpeedOfAllItsWay() {
+        XCTAssertEqual(TerminalBackSwipe.speed(0, travel: 45, time: 0.05), 900, accuracy: 0.1, "too few movements to tell")
+        XCTAssertEqual(TerminalBackSwipe.speed(1_200, travel: 45, time: 0.05), 1_200)
+        XCTAssertEqual(TerminalBackSwipe.speed(100, travel: 90, time: 0.4), 100, "a drag that slowed down")
+        XCTAssertEqual(TerminalBackSwipe.speed(-300, travel: 45, time: 0.05), -300, "thrown back")
+    }
+
     func testThePageBeneathComesInAtItsOwnPace() {
         let start = TerminalBackMotion.beneath(page: 0, width: 400), end = TerminalBackMotion.beneath(page: 400, width: 400)
         XCTAssertEqual(start.x, -120, accuracy: 0.01)
@@ -76,8 +83,8 @@ final class TerminalBackSwipeTests: XCTestCase {
         drag(swipe, .began, 12)
         await program.settle()
         drag(swipe, .changed, 200)
-        drag(swipe, .changed, 60)
-        drag(swipe, .ended, 60)
+        drag(swipe, .changed, 60, speed: -200)
+        drag(swipe, .ended, 60, speed: -200)
         await until { swipe.transition == nil }
         drag(swipe, .began, 12)
         await program.settle()
