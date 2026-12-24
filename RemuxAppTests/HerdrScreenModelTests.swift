@@ -5079,6 +5079,27 @@ final class HerdrScreenModelTests: XCTestCase {
         }
     }
 
+    /// Reports a flick leaves for later may go out after another pane was tapped. A new gesture would take the focus back.
+    func testAReportSentAfterItsGestureBeginsNoOther() async throws {
+        let (container, _, surface) = try await mouseReportContainer(displayScale: 3)
+        var events: [GhosttySurfaceMouseScrollEvent] = []
+        _ = container.update(
+            surface: surface,
+            displayScale: 3,
+            submitRouteForwardedMouseScroll: { _, event in
+                events.append(event)
+                return .sent
+            },
+            submitRouteForwardedMousePosition: { _, _, _ in .sent }
+        )
+        let sliding = try XCTUnwrap(container.subviews.compactMap { $0 as? GhosttyStepScrollView }.first)
+        sliding.sendReports?(2)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(events.first).deltaY, 0)
+        XCTAssertNotEqual(events.first?.mods.momentum, .began)
+        container.detachCurrentSurfaceForRemoval()
+    }
+
     /// A drag that ends without a coast leaves the hidden scroll view where the finger stopped. It goes back to its
     /// centre once UIKit has let go of the touch, without sending a step the other way, so a run of drags in one
     /// direction never reaches its edge.

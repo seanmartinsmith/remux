@@ -204,7 +204,7 @@ struct GhosttyRouteForwardingScrollGesture {
         hasBegun = false
     }
 
-    private static func event(
+    static func event(
         deltaY: Double,
         phase: GhosttySurfacePanGesture.Phase
     ) -> GhosttySurfaceMouseScrollEvent {

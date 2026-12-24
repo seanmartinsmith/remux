@@ -85,7 +85,7 @@ final class GhosttyStepScrollView: UIView {
     func grab(layer: CALayer, cellPixels: Int, displayScale: CGFloat) {
         isCoasting = false
         if rendererLayer === layer, self.cellPixels == cellPixels, self.displayScale == displayScale {
-            return scroll.grab(at: CACurrentMediaTime())
+            return holdShownText()
         }
         cancel()
         (speed, speedFrom) = (0, (0, 0))
@@ -125,8 +125,22 @@ final class GhosttyStepScrollView: UIView {
         scroll.bounce(velocity: velocity, shown: lastShown, speed: speed, at: CACurrentMediaTime())
     }
 
-    /// The finger let go, or its coast is ending at `velocity` rows a second.
+    /// A finger holds the text where it is shown, which is behind where the coast had it while answers are late.
+    private func holdShownText() {
+        scroll.grab(shown: lastShown)
+        (late, lastWanted, lastAvailable) = (0, lastShown, lastShown)
+    }
+
+    /// Stops text that is on its way to rest where it is, on the program's nearest stop.
+    func stop() -> Int {
+        guard !scroll.isPastEnd else { return 0 }
+        holdShownText()
+        return land(velocity: 0)
+    }
+
+    /// The finger let go, or its coast is ending at `velocity` rows a second; 0 also when a touch stopped the coast.
     func land(velocity: Double) -> Int {
+        if velocity == 0, isCoasting, scroll.landing == nil { holdShownText() }
         let reports = scroll.land(velocity: velocity, at: CACurrentMediaTime())
         ensureDisplayLink()
         return reports

@@ -943,11 +943,11 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
     private func sendStepScrollReports(_ reports: Int, on surface: GhosttyManagedSurface) {
         guard reports != 0, let submitRouteForwardedMouseScroll else { return }
         let travel = CGPoint(x: 0, y: CGFloat(reports) * cellHeight(for: surface))
-        var late = GhosttyRouteForwardingScrollGesture(preciseScale: displayScale)
-        // The text goes on to its rest after the finger's gesture is over: a report sent then is a gesture of its own.
+        // The text goes on to its rest after the finger's gesture is over. A report sent then begins no other one, which
+        // would take the focus back to this pane.
         let events = isPhysicsGestureActive
             ? physicsForwardingGesture.events(forTranslation: travel, phase: .changed)
-            : late.events(forTranslation: travel, phase: .ended)
+            : [GhosttyRouteForwardingScrollGesture.event(deltaY: Double(travel.y * displayScale), phase: .changed)]
         for event in events {
             _ = submitRouteForwardedMouseScroll(surface.id, event)
         }
@@ -1001,8 +1001,14 @@ final class GhosttyPaneScrollContainerView: UIView, UIScrollViewDelegate, UIGest
 
     /// Whether the text moves on by itself, so that a touch now stops it and isn't one on the text, as in a scroll view.
     var isScrollMoving: Bool {
-        scrollView.isDecelerating || isReturningToLiveRows
-            || physicsScrollView.isDecelerating || stepScrollView.isComingToRest
+        scrollView.isDecelerating || physicsScrollView.isDecelerating || stepScrollView.isComingToRest
+    }
+
+    /// A touch on a program's text that was on its way to rest: it stops there, on the nearest of the program's stops. The
+    /// scroll views stop by themselves.
+    func stopTextComingToRest() {
+        guard stepScrollView.isComingToRest, let surface, surface.scrollRoute == .mouseReport else { return }
+        sendStepScrollReports(stepScrollView.stop(), on: surface)
     }
 
     private func recenterPhysicsScrollIfIdle() {

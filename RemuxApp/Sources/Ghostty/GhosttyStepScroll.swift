@@ -110,9 +110,12 @@ struct GhosttyStepScroll {
     static let coastSlack: TimeInterval = 0.1
     /// A coast is brought to rest on one of the program's stops once this few rows are left.
     static let landingRows: Double = 8
-    /// A coast that has shown all the text there is, and waited this long for an answer, is at the end of the program's
-    /// text. It is asked for so far ahead that an answer has to be later than usual by more than that to be taken for one.
+    /// A program that has nothing more to show for this long after it answered a report with fewer rows than the report is
+    /// worth is at the end of its text.
     static let endTime: TimeInterval = 0.06
+    /// The same for one that hasn't answered the last reports at all, which may only be late. A coast is asked for so far
+    /// ahead that its text mostly lasts as long.
+    static let silentEndTime: TimeInterval = 0.15
     /// A link that carried nothing for this long may be asleep, as a phone's Wi-Fi is, and is late to wake up: what isn't
     /// answered then says nothing about the text.
     static let awakeTime: TimeInterval = 0.15
@@ -164,6 +167,8 @@ struct GhosttyStepScroll {
         let time: Double
         /// Whether it starts from rest, not from the coast's speed.
         let fromRest: Bool
+        /// Whether the text goes along with the program, not on from a finger or its coast.
+        var isProgramsOwn = false
         /// The speed in rows a second the text met its end with, to go past it and come back; 0 but for that.
         var pastEnd: Double = 0
 
@@ -187,9 +192,9 @@ struct GhosttyStepScroll {
     /// The move the program's next pictures are expected to make in all.
     var expected: Int { outstanding * spare < 0 ? outstanding : outstanding + spare }
 
-    /// A finger came down where the text is now.
-    mutating func grab(at now: TimeInterval) {
-        if let landing { finger = landing.position(at: now) }
+    /// A finger came down on the text `shown`.
+    mutating func grab(shown: Double) {
+        finger = shown
         landing = nil
         goal = requested
         direction = 0
@@ -289,7 +294,9 @@ struct GhosttyStepScroll {
         guard landing == nil, let first = asked.first, Double(outstanding) * velocity > 0,
               (finger - Double(arrived)) * velocity >= 0, abs(shown - Double(arrived)) < 1, speed * velocity > 0,
               first.time - arrivedAt < Self.awakeTime,
-              now - max(first.time, arrivedAt) >= max(Self.endTime, delay * 1.5)
+              now - max(first.time, arrivedAt) >= max(
+                  (first.place - arrived) % rowsPerReport == 0 ? Self.silentEndTime : Self.endTime, delay * 1.5
+              )
         else { return false }
         goal = requested
         coastAtEnd = velocity
@@ -359,9 +366,10 @@ struct GhosttyStepScroll {
         return landing?.position(at: now) ?? finger
     }
 
-    /// Whether the text is on its way to rest and more than half a row from it.
+    /// Whether the text is on its way to rest from a finger or its coast, and more than half a row from it. Text that goes
+    /// along with a program's output isn't: a touch on that is meant for it.
     func isComingToRest(at now: TimeInterval) -> Bool {
-        landing.map { abs($0.position(at: now) - Double($0.to)) > 0.5 } ?? false
+        landing.map { !$0.isProgramsOwn && abs($0.position(at: now) - Double($0.to)) > 0.5 } ?? false
     }
 
     /// Whether the text has come to rest where the program's picture has it, and no answer to a report is to come.
@@ -379,7 +387,8 @@ struct GhosttyStepScroll {
         let reports = min(abs(reports), room) * direction
         guard reports != 0 else { return 0 }
         requested += reports * rowsPerReport
-        waitingSince = outstanding == 0 ? nil : now
+        // A turn asked back to where the program is still waits for a picture that shows it.
+        waitingSince = outstanding == 0 && turnedFrom == nil ? nil : now
         if lastReport?.direction != direction { asked = [] }
         asked.append((requested, now))
         let turns = lastReport.map { $0.direction != direction && now - $0.time < Self.bounceTime } ?? false
@@ -403,7 +412,9 @@ struct GhosttyStepScroll {
 
     /// Brings the text from `position` to where the program is, or will be with the reports that are left.
     private mutating func rest(from position: Double, at now: TimeInterval) {
-        landing = Landing(from: position, to: goal, start: now, time: Self.restingTime, fromRest: true)
+        landing = Landing(
+            from: position, to: goal, start: now, time: Self.restingTime, fromRest: true, isProgramsOwn: true
+        )
     }
 
     /// The program is done, somewhere else than asked. Short of it is an end of its text: that is as far as the text goes.

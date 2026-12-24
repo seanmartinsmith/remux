@@ -1538,6 +1538,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         // A touch that stops a scroll does nothing else, however long it stays, as in a scroll view.
         if gestureRecognizer === surfaceTapRecognizer || gestureRecognizer === selectionLongPressRecognizer,
            let (_, _, container) = visibleSurface(at: touch.location(in: self)), container.isScrollMoving {
+            // Once each recognizer has been asked.
+            DispatchQueue.main.async { container.stopTextComingToRest() }
             return false
         }
         guard let touchedView = touch.view else { return true }

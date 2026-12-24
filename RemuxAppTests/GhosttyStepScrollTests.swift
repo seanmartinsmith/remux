@@ -180,6 +180,36 @@ final class GhosttyStepScrollTests: XCTestCase {
         XCTAssertFalse(scroll.isComingToRest(at: 3))
     }
 
+    /// Output that keeps coming after a scroll moves the text too, and a tap on it is meant for it.
+    func testTextThatGoesAlongWithNewOutputDoesntCountAsMoving() {
+        var program = Program()
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        scroll.arrive(program.rows(for: scroll.move(by: 6, at: 0), at: 0), at: 0)
+        scroll.arrive(program.rows(for: scroll.land(velocity: 0, at: 0), at: 0), at: 0)
+        scroll.arrive(-2, at: 2)
+        XCTAssertGreaterThan(abs(scroll.position(at: 2) - Double(scroll.arrived)), 1)
+        XCTAssertFalse(scroll.isComingToRest(at: 2))
+    }
+
+    /// A drag there and back over a program with nothing to scroll: the way back stops at where the program is, and it
+    /// waited forever for a picture that shows the way there.
+    func testADragThereAndBackOverAProgramThatDoesntScrollEnds() {
+        var scroll = GhosttyStepScroll(rowsPerReport: 6)
+        scroll.mostOutstanding = 12
+        var now = 0.0
+        for step in [1.5, 1.5, 1.5, 1.5, -2.0, -2, -2, -2, -2, -2] {
+            now += 0.02
+            _ = scroll.move(by: step, at: now)
+        }
+        _ = scroll.land(velocity: 0, at: now)
+        for _ in 0 ..< 300 {
+            now += 0.01
+            _ = scroll.position(at: now)
+            _ = scroll.send(at: now)
+        }
+        XCTAssertTrue(scroll.isAtRest(at: now))
+    }
+
     func testACoastLandsAheadAndKeepsItsSpeed() {
         for velocity in [16.0, 9, 5, -5, -9, -16] {
             var program = Program()
@@ -470,9 +500,10 @@ final class GhosttyStepScrollTests: XCTestCase {
         var furthest = 0.0
         _ = coast(speed: 200, delay: 0.006) { now, scroll, reports in
             if caught == nil, now > 0.3 {
-                caught = (now, scroll.position(at: now))
+                let shown = min(scroll.position(at: now), Double(scroll.arrived))
+                caught = (now, shown)
                 XCTAssertLessThan(Double(scroll.requested) - scroll.finger, 200 * 0.25, "the program ran ahead")
-                scroll.grab(at: now)
+                scroll.grab(shown: shown)
                 reports += scroll.land(velocity: 0, at: now)
             }
             if let caught { furthest = max(furthest, abs(scroll.position(at: now) - caught.place)) }
@@ -534,7 +565,7 @@ final class GhosttyStepScrollTests: XCTestCase {
         scroll.arrive(program.rows(for: scroll.move(by: 20, at: 0), at: 0), at: 0)
         scroll.arrive(program.rows(for: scroll.land(velocity: 12, at: 0), at: 0), at: 0)
         let there = scroll.position(at: 0.2)
-        scroll.grab(at: 0.2)
+        scroll.grab(shown: there)
         XCTAssertNil(scroll.landing)
         XCTAssertEqual(scroll.position(at: 0.2), there, accuracy: 0.0001)
     }
@@ -607,6 +638,26 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         let count = later.count
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(later.count, count, "a scroll that is over still sends")
+    }
+
+    /// A coast runs ahead of the text shown while answers are late. A touch stops the text where it is seen.
+    func testATouchStopsTheTextWhereItIsShown() throws {
+        let layer = CALayer()
+        layer.contents = try picture(top: 50, height: 40)
+        let view = grabbed(layer)
+        _ = view.move(by: 30, left: 100)
+        _ = view.land(velocity: 0)
+        XCTAssertEqual(view.finger, 0, accuracy: 0.001, "it went on to where the coast had it")
+        view.cancel()
+
+        layer.contents = try picture(top: 50, height: 40)
+        view.grab(layer: layer, cellPixels: Self.cell, displayScale: 1)
+        _ = view.move(by: 0.5, left: 8)
+        _ = view.land(velocity: 16)
+        XCTAssertTrue(view.isComingToRest)
+        _ = view.stop()
+        XCTAssertFalse(view.isComingToRest, "it still goes on after the touch")
+        view.cancel()
     }
 
     func testAScrollEndsOnThePictureTheProgramStoppedAt() async throws {
