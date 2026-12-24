@@ -76,10 +76,14 @@ final class TerminalBackTransition: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    var showsBeneath: Bool { !beneath.subviews.isEmpty }
+    /// Where the picture of the page beneath is, when there is one.
+    var pictureBeneath: CGRect? { beneath.subviews.first?.frame }
 
+    /// From the top of `frame` on, at its full width: with the keyboard up the terminal has fewer rows than the picture, or
+    /// the other way round.
     func showBeneath(_ image: CGImage, at frame: CGRect) {
-        let picture = UIView(frame: frame)
+        let height = frame.width * CGFloat(image.height) / CGFloat(image.width)
+        let picture = UIView(frame: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: height))
         picture.layer.contents = image
         picture.layer.contentsGravity = .resize
         beneath.addSubview(picture)

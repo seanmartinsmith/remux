@@ -12,13 +12,18 @@ struct LastSessionReopening: Sendable {
     /// False once after a launch that ended while opening it, and whenever no mark can be left.
     func begin() -> Bool {
         guard !FileManager.default.fileExists(atPath: mark.path) else {
-            end()
+            takeMark()
             return false
         }
-        return FileManager.default.createFile(atPath: mark.path, contents: nil)
+        return leaveMark()
     }
 
-    func end() {
+    @discardableResult
+    func leaveMark() -> Bool {
+        FileManager.default.createFile(atPath: mark.path, contents: nil)
+    }
+
+    func takeMark() {
         try? FileManager.default.removeItem(at: mark)
     }
 }

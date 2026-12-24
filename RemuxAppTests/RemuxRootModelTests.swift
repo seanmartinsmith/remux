@@ -2885,6 +2885,7 @@ final class RemuxRootModelTests: XCTestCase {
         let watching = launch.harness.model.$state.sink { states.append($0) }
 
         await launch.harness.model.load()
+        launch.harness.model.handleAppLifecyclePhase(.active)
 
         watching.cancel()
         XCTAssertEqual(states, [.loading, .terminal(launch.last.id)])
@@ -2914,20 +2915,34 @@ final class RemuxRootModelTests: XCTestCase {
     }
 
     func testLaunchShowsHomeOnceAfterOneThatEndedWhileOpening() async throws {
+        // The phase a launch begins with isn't the app leaving the screen, and one that was interrupted is back on it.
+        for phases in [[GhosttyAppLifecyclePhase.inactive, .active], [.active, .inactive, .active], [.active, .background, .inactive, .active]] {
+            let root = temporaryRoot()
+            let ended = try await makeLaunch(root: root)
+            await ended.harness.model.load()
+            for phase in phases { ended.harness.model.handleAppLifecyclePhase(phase) }
+
+            let next = try await makeLaunch(root: root)
+            await next.harness.model.load()
+            XCTAssertEqual(next.harness.model.state, .library, "\(phases)")
+
+            let afterThat = try await makeLaunch(root: root)
+            await afterThat.harness.model.load()
+            XCTAssertEqual(afterThat.harness.model.state, .terminal(afterThat.last.id), "\(phases)")
+        }
+    }
+
+    func testLaunchReopensAfterThePersonWentHome() async throws {
         let root = temporaryRoot()
-        let ended = try await makeLaunch(root: root)
-        await ended.harness.model.load()
-        // The phase a launch begins with isn't the app leaving the screen.
-        ended.harness.model.handleAppLifecyclePhase(.inactive)
-        ended.harness.model.handleAppLifecyclePhase(.active)
+        let left = try await makeLaunch(root: root)
+        await left.harness.model.load()
+        left.harness.model.handleAppLifecyclePhase(.active)
+        await left.harness.model.showLibrary()
+        XCTAssertEqual(left.harness.model.state, .library)
 
         let next = try await makeLaunch(root: root)
         await next.harness.model.load()
-        XCTAssertEqual(next.harness.model.state, .library)
-
-        let afterThat = try await makeLaunch(root: root)
-        await afterThat.harness.model.load()
-        XCTAssertEqual(afterThat.harness.model.state, .terminal(afterThat.last.id))
+        XCTAssertEqual(next.harness.model.state, .terminal(next.last.id))
     }
 
     func testLaunchReopensAfterTheAppWasClosedOffScreen() async throws {
@@ -5356,6 +5371,9 @@ final class RemuxRootModelTests: XCTestCase {
         let row = SessionRow(session: identity, saved: workspace.id)
         XCTAssertEqual(harness.model.sessionRowActions(row), SessionRowActions(edit: .edit, deletes: true))
 
+        TerminalBackPictures.shared.keep(
+            GhosttyIOSurfaceFrame(width: 4, height: 3, bytesPerRow: 16, bytes: Data(count: 48)), workspace.id
+        )
         await harness.model.askToDelete(identity)
 
         XCTAssertEqual(harness.model.deletePrompt, .question(SessionDeleteQuestion(
@@ -5373,6 +5391,7 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertTrue(didEnd)
         let didForget = await waitUntil { harness.model.library.workspaces.isEmpty }
         XCTAssertTrue(didForget)
+        XCTAssertNil(TerminalBackPictures.shared.picture(workspace.id))
         XCTAssertNil(harness.model.deletePrompt)
     }
 

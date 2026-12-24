@@ -23,7 +23,8 @@ enum TmuxProgramBack {
     }
 
     private static let hasArrived = all([
-        "#{m:*claude agents*,#{pane_start_command}}", "#{alternate_on}", "#{m:*claude agents*,#{pane_title}}",
+        // The list's title ends with its name; a session's own title may have it anywhere.
+        "#{m:*claude agents*,#{pane_start_command}}", "#{alternate_on}", "#{m:*claude agents,#{pane_title}}",
     ])
 
     private static let isOffered = all([

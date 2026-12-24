@@ -639,6 +639,8 @@ final class RemuxRootModel: ObservableObject {
     private var hasBeenInBackground = false
     /// The session this launch opened by itself, until it has connected or the person has gone to Home.
     private var reopenedSessionID: SavedWorkspace.ID?
+    /// Whether that session could still be what ends the app (`LastSessionReopening`).
+    private var isReopeningOnTrial = false
     /// Made last in `init`, so what it runs on a usable path can reach the model.
     private var networkPathObserver: (any RemuxNetworkPathObserving)!
     private var currentSetupID: UUID?
@@ -717,7 +719,9 @@ final class RemuxRootModel: ObservableObject {
     func retryUnavailableServers() {
         if case .failed = state { return }
         guard !isOffline else { return }
-        for server in library.servers where sessionDiscovery(for: server.id).shouldRetryOnReturn {
+        // A launch opens its session first and asks that session's server after, as a tap does.
+        let opening = activeSessions.first { $0.id == reopenedSessionID }?.target.server.id
+        for server in library.servers where server.id != opening && sessionDiscovery(for: server.id).shouldRetryOnReturn {
             refreshSessions(for: server.id)
         }
     }
@@ -760,20 +764,29 @@ final class RemuxRootModel: ObservableObject {
     /// Opens the session opened last, as a tap on its row does, before Home has shown. False with anything in the way:
     /// Home then says what it is.
     private func reopenLastSession() async -> Bool {
-        guard let reopening = dependencies.lastSessionReopening, !isOffline,
+        // The observer is asked itself, as late as can be: its first report may not have reached `isOffline`.
+        guard let reopening = dependencies.lastSessionReopening,
               let (server, workspace) = library.latestProfile,
               let sshAuth = try? await resolveSSHAuth(for: server),
-              setupAllowsLibraryReload, reopening.begin() else { return false }
+              networkPathObserver.isUsable, setupAllowsLibraryReload, reopening.begin() else { return false }
         reopenedSessionID = workspace.id
+        isReopeningOnTrial = true
         refreshSessions()
         makeWay(for: workspace)
         await open(server: server, workspace: workspace, sshAuth: sshAuth)
         return true
     }
 
+    private func endReopeningTrial() {
+        guard isReopeningOnTrial else { return }
+        isReopeningOnTrial = false
+        dependencies.lastSessionReopening?.takeMark()
+    }
+
     func showLibrary() async {
         guard setupAllowsLibraryReload else { return }
         reopenedSessionID = nil
+        endReopeningTrial()
         do {
             let terminalSettings = try await dependencies.settingsRepository.loadSettings()
             dependencies.applyHostKeyPolicy(allowInsecureRSA: terminalSettings.allowInsecureRSAHostKeys)
@@ -2422,9 +2435,9 @@ final class RemuxRootModel: ObservableObject {
                 if reopenedSessionID == session.id {
                     reopenedSessionID = nil
                     // What it draws first could still end the app.
-                    Task { [reopening = dependencies.lastSessionReopening] in
+                    Task { [weak self] in
                         try? await Task.sleep(for: .seconds(10))
-                        reopening?.end()
+                        self?.endReopeningTrial()
                     }
                 }
                 let serverID = session.target.server.id
@@ -2446,6 +2459,7 @@ final class RemuxRootModel: ObservableObject {
                 // The launch asked for it, not a person: Home shows what there is instead.
                 if reopenedSessionID == session.id {
                     reopenedSessionID = nil
+                    endReopeningTrial()
                     disconnectActiveSession(session.id)
                 }
             }
@@ -2460,10 +2474,14 @@ final class RemuxRootModel: ObservableObject {
     }
 
     func handleAppLifecyclePhase(_ phase: GhosttyAppLifecyclePhase) {
-        // An app that leaves the screen can be closed there, which isn't the end `LastSessionReopening` looks for.
-        // Not the inactive phase a launch begins with.
-        if phase == .background || (phase != .active && currentAppLifecyclePhase == .active) {
-            dependencies.lastSessionReopening?.end()
+        if isReopeningOnTrial {
+            // An app that has left the screen can be closed there, which isn't the end `LastSessionReopening` looks for.
+            // The inactive phase a launch begins with isn't leaving it.
+            if phase == .active {
+                dependencies.lastSessionReopening?.leaveMark()
+            } else if phase == .background || currentAppLifecyclePhase == .active {
+                dependencies.lastSessionReopening?.takeMark()
+            }
         }
         currentAppLifecyclePhase = phase
         if phase == .background {
@@ -2822,6 +2840,7 @@ final class RemuxRootModel: ObservableObject {
             for record in library.workspaces(for: serverID) where record.locator == locator {
                 closePreparedTransport(for: record.id)
                 try await dependencies.profileRepository.deleteWorkspace(id: record.id)
+                TerminalBackPictures.shared.forget()
             }
             updateLibrary(try await dependencies.profileRepository.loadSnapshot())
         } catch {

@@ -85,6 +85,9 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
 
     /// How long the program may take to show where it went before its own picture is shown whatever it is.
     static let arrivalTime: TimeInterval = 1.5
+    /// How long the page may cover the terminal after the finger is up. On a link that has stalled the backend's answers
+    /// come late or never.
+    static let patience: TimeInterval = 2
     /// How long what the backend has already told takes to be drawn, at most.
     private static let drawingTime: TimeInterval = 0.08
 
@@ -110,6 +113,8 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
     private var isGoing = false
     /// Whether the program may show the screen that going back leads to, so that a picture of it is worth taking.
     private var mayBeThere = true
+    /// Whether a copy of the screen waits for the backend to say what it shows: one at a time, as each takes megabytes.
+    private var isKeepingPicture = false
     private var leaving: NSObjectProtocol?
 
     init(view: UIView, pictures: TerminalBackPictures = .shared, scene: Scene) {
@@ -147,6 +152,7 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
     /// A finger came down, which may take the program to another screen. At the edge it may be a swipe, and the answer to
     /// whether there is a way back is under way before it moves.
     func touchDown(at point: CGPoint) {
+        asked = nil
         guard !isGoing, let programBack, let surfaceID = scene.surfaceID(point) else { return }
         keepPicture(of: surfaceID)
         guard TerminalBackSwipe.startsAtEdge(point.x) else { return }
@@ -218,9 +224,20 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         else { return letGo() }
         self.swipe = nil
         isGoing = true
+        let deadline = CACurrentMediaTime() + Self.patience
+        let limit = Task {
+            try await Task.sleep(for: .seconds(Self.patience))
+            letGoOfPage()
+        }
         Task {
-            defer { isGoing = false }
-            guard await swipe.answer.value else {
+            defer {
+                limit.cancel()
+                isGoing = false
+            }
+            let isOffered = await swipe.answer.value
+            // Too late, he is doing something else by now.
+            guard CACurrentMediaTime() < deadline else { return letGoOfPage() }
+            guard isOffered else {
                 if TerminalBackSwipe.switchesWindow(travel: swipe.travel, speed: swipe.speed) { onNoWayBack?() }
                 return
             }
@@ -260,7 +277,7 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
         guard let view, let page = scene.page() else { return nil }
         let transition = TerminalBackTransition(frame: view.bounds, page: page, colors: scene.colors())
         if let programBack, let (layer, frame) = scene.picture(surfaceID), let image = pictures.picture(programBack.key),
-           let size = GhosttyIOSurfaceFrame.dimensions(in: layer), size == (image.width, image.height) {
+           GhosttyIOSurfaceFrame.dimensions(in: layer)?.width == image.width {
             transition.showBeneath(image, at: frame)
         }
         view.addSubview(transition)
@@ -272,10 +289,12 @@ final class TerminalBackSwipeInteraction: NSObject, UIGestureRecognizerDelegate 
     /// Keeps what the surface shows now if that is the screen going back leads to. It is copied first: the answer comes
     /// from before the touch, or the leave, has changed anything.
     private func keepPicture(of surfaceID: UUID) {
-        guard mayBeThere, let programBack, let (layer, _) = scene.picture(surfaceID),
+        guard mayBeThere, !isKeepingPicture, let programBack, let (layer, _) = scene.picture(surfaceID),
               let frame = try? GhosttyIOSurfaceFrame.read(from: layer)
         else { return }
+        isKeepingPicture = true
         Task {
+            defer { isKeepingPicture = false }
             let isThere = await programBack.isThere(surfaceID)
             guard self.programBack?.key == programBack.key else { return }
             mayBeThere = isThere

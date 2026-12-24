@@ -176,7 +176,77 @@ final class TerminalBackSwipeTests: XCTestCase {
         XCTAssertEqual(program.calls, ["asked", "went", "asked"])
     }
 
+    @MainActor
+    func testAStalledLinkUncoversTheTerminalAgain() async {
+        let program = Program()
+        program.stalls = true
+        let (view, swipe) = interaction(program)
+        drag(swipe, .began, 12)
+        await program.settle()
+        drag(swipe, .ended, 200)
+        await program.settle()
+        XCTAssertNotNil(swipe.transition)
+        await until { swipe.transition == nil }
+        XCTAssertEqual(program.calls, ["asked", "went"])
+        XCTAssertFalse(view.subviews.contains { $0 is TerminalBackTransition })
+    }
+
+    @MainActor
+    func testAnAnswerThatComesTooLateSendsNothing() async {
+        let program = Program()
+        program.answersAfter = TerminalBackSwipeInteraction.patience + 0.3
+        let (_, swipe) = interaction(program)
+        drag(swipe, .began, 45, speed: 1_200)
+        drag(swipe, .ended, 45, speed: 1_200)
+        try? await Task.sleep(for: .seconds(TerminalBackSwipeInteraction.patience + 0.8))
+        XCTAssertEqual(program.calls, ["asked"])
+        XCTAssertNil(swipe.transition)
+    }
+
     // MARK: The page beneath
+
+    /// With the keyboard up the terminal has fewer rows than when its picture was taken.
+    @MainActor
+    func testThePictureLiesFromTheTopWhateverTheRows() async throws {
+        let program = Program()
+        for (rows, columns, fits) in [(300, 400, true), (200, 400, true), (600, 400, true), (300, 390, false)] {
+            let pictures = TerminalBackPictures(folder: nil)
+            pictures.keep(GhosttyIOSurfaceFrame(width: 400, height: 300, bytesPerRow: 1_600, bytes: Data(count: 480_000)), program.key)
+            let terminal = CALayer()
+            terminal.contents = try XCTUnwrap(IOSurface(properties: [
+                .width: columns, .height: rows, .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
+            ]))
+            let (_, swipe) = interaction(program, pictures: pictures) { _ in
+                (terminal, CGRect(x: 8, y: 4, width: 200, height: CGFloat(rows) / 2))
+            }
+            drag(swipe, .began, 12)
+            await program.settle()
+            XCTAssertNotNil(swipe.transition)
+            XCTAssertEqual(
+                swipe.transition?.pictureBeneath, fits ? CGRect(x: 8, y: 4, width: 200, height: 150) : nil, "\(columns)x\(rows)"
+            )
+        }
+    }
+
+    @MainActor
+    func testOnlyTheScreenGoingBackLeadsToIsKept() async throws {
+        let program = Program()
+        let terminal = CALayer()
+        terminal.contents = try XCTUnwrap(IOSurface(properties: [
+            .width: 40, .height: 30, .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
+        ]))
+        let pictures = TerminalBackPictures(folder: nil)
+        let (_, swipe) = interaction(program, pictures: pictures) { _ in (terminal, .zero) }
+        swipe.touchDown(at: CGPoint(x: 200, y: 300))
+        await program.settle()
+        XCTAssertNil(pictures.picture(program.key), "a session")
+
+        program.isThere = true
+        let (_, next) = interaction(program, pictures: pictures) { _ in (terminal, .zero) }
+        next.touchDown(at: CGPoint(x: 200, y: 300))
+        await program.settle()
+        XCTAssertEqual(pictures.picture(program.key)?.width, 40)
+    }
 
     @MainActor
     func testThePictureOutlivesTheApp() async throws {
@@ -219,21 +289,27 @@ final class TerminalBackSwipeTests: XCTestCase {
     private final class Program {
         var isOffered = true
         var goes = true
+        var isThere = false
+        /// The link: going back never gets an answer, or the first question gets it only after a time.
+        var stalls = false
+        var answersAfter: TimeInterval = 0
         private(set) var calls: [String] = []
-        private let key = UUID()
+        let key = UUID()
 
         var back: TerminalProgramBack {
             TerminalProgramBack(
                 key: key,
                 isOffered: { @MainActor _ in
                     self.calls.append("asked")
+                    if self.answersAfter > 0 { try? await Task.sleep(for: .seconds(self.answersAfter)) }
                     return self.isOffered
                 },
                 go: { @MainActor _ in
                     self.calls.append("went")
+                    if self.stalls { try? await Task.sleep(for: .seconds(60)) }
                     return self.goes
                 },
-                isThere: { @MainActor _ in self.calls.last == "went" }
+                isThere: { @MainActor _ in self.isThere || self.calls.last == "went" }
             )
         }
 
@@ -250,13 +326,17 @@ final class TerminalBackSwipeTests: XCTestCase {
     }
 
     @MainActor
-    private func interaction(_ program: Program?) -> (UIView, TerminalBackSwipeInteraction) {
+    private func interaction(
+        _ program: Program?,
+        pictures: TerminalBackPictures = TerminalBackPictures(folder: nil),
+        picture: @escaping (UUID) -> (layer: CALayer, frame: CGRect)? = { _ in nil }
+    ) -> (UIView, TerminalBackSwipeInteraction) {
         let view = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 700))
         // The interaction doesn't hold it, and without it there is no width to be over.
         addTeardownBlock { @MainActor in _ = view }
         let surface = UUID()
-        let swipe = TerminalBackSwipeInteraction(view: view, pictures: TerminalBackPictures(folder: nil), scene: .init(
-            page: { UIView() }, surfaceID: { _ in surface }, picture: { _ in nil }, colors: { (.black, .gray) }
+        let swipe = TerminalBackSwipeInteraction(view: view, pictures: pictures, scene: .init(
+            page: { UIView() }, surfaceID: { _ in surface }, picture: picture, colors: { (.black, .gray) }
         ))
         swipe.programBack = program?.back
         return (view, swipe)
