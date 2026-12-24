@@ -23,6 +23,8 @@ final class GhosttyStepScrollView: UIView {
     /// How fast a wait for a late jump is made up, as a time constant: soon under a finger, evenly in a coast.
     private static let catchUpTime: Double = 0.1
     private static let coastCatchUpTime: Double = 0.25
+    /// The time the text's speed is told from.
+    private static let speedTime: TimeInterval = 0.015
 
     private struct Picture {
         let surface: IOSurfaceRef
@@ -51,6 +53,9 @@ final class GhosttyStepScrollView: UIView {
     private var lastAvailable: Double = 0
     private var lastShown: Double = 0
     private var lastTick: TimeInterval = 0
+    /// The speed of the text shown in rows a second, as it was before the last row that is here.
+    private var speed: Double = 0
+    private var speedFrom: (shown: Double, time: TimeInterval) = (0, 0)
     private var isCoasting = false
     /// Since when the terminal's pictures have nothing in common with the last one kept.
     private var doubtedSince: TimeInterval?
@@ -83,6 +88,7 @@ final class GhosttyStepScrollView: UIView {
             return scroll.grab(at: CACurrentMediaTime())
         }
         cancel()
+        (speed, speedFrom) = (0, (0, 0))
         // A scroll whose view was cancelled may have gone on without it, and left its state.
         scroll.restart()
         guard cellPixels > 0 else { return }
@@ -116,7 +122,7 @@ final class GhosttyStepScrollView: UIView {
     /// Whether a coast at `velocity` rows a second has got to the end of the program's text: the text goes past it and
     /// comes back by itself.
     func bounce(velocity: Double) -> Bool {
-        scroll.bounce(velocity: velocity, shown: lastShown, at: CACurrentMediaTime())
+        scroll.bounce(velocity: velocity, shown: lastShown, speed: speed, at: CACurrentMediaTime())
     }
 
     /// The finger let go, or its coast is ending at `velocity` rows a second.
@@ -309,6 +315,10 @@ final class GhosttyStepScrollView: UIView {
         lastAvailable = available
         let shown = available - late
         lastShown = shown
+        if now - speedFrom.time >= Self.speedTime {
+            if abs(shown - Double(scroll.arrived)) >= 1 { speed = (shown - speedFrom.shown) / (now - speedFrom.time) }
+            speedFrom = (shown, now)
+        }
 
         guard let newest = pictures.last else { return }
         let region = region ?? 0 ..< newest.rows.count

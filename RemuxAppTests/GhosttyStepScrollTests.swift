@@ -260,7 +260,8 @@ final class GhosttyStepScrollTests: XCTestCase {
     /// A coast at 100 rows a second whose program answers after 20 ms, with `end` rows of text left and the answer to what
     /// was asked for from `lateFrom` on coming `late`. The result is where the text is in each picture, and when it bounced.
     private func coast(
-        end: Int, lateFrom: TimeInterval = .infinity, late: TimeInterval = 0, link: TimeInterval = 0.02
+        end: Int, speed: Double? = nil, lateFrom: TimeInterval = .infinity, late: TimeInterval = 0,
+        link: TimeInterval = 0.02
     ) -> (places: [Double], bounced: TimeInterval?, scroll: GhosttyStepScroll) {
         var scroll = GhosttyStepScroll(rowsPerReport: 6)
         var answers: [(at: TimeInterval, rows: Int)] = []
@@ -277,7 +278,7 @@ final class GhosttyStepScrollTests: XCTestCase {
                 reports = scroll.move(by: rows, left: left, at: now)
                 let velocity = left / GhosttyStepScroll.coastTime
                 let shown = min(scroll.finger, Double(scroll.arrived))
-                if scroll.bounce(velocity: velocity, shown: shown, at: now) {
+                if scroll.bounce(velocity: velocity, shown: shown, speed: speed ?? velocity, at: now) {
                     bounced = now
                 } else if scroll.shouldLand(velocity: velocity) {
                     reports += scroll.land(velocity: velocity, at: now)
@@ -312,6 +313,12 @@ final class GhosttyStepScrollTests: XCTestCase {
             XCTAssertEqual(scroll.requested, end, "it still waits for more")
             XCTAssertTrue(scroll.isAtRest(at: 6))
         }
+    }
+
+    /// Text that is still catching up with a late jump creeps to the end, however fast its coast is.
+    func testTheTextGoesPastTheEndAsFastAsItCame() throws {
+        let places = coast(end: 31, speed: 10).places
+        XCTAssertEqual(try XCTUnwrap(places.max()) - 31, 0.37, accuracy: 0.05)
     }
 
     func testACoastDoesntBounceWhereThereIsMoreText() {
