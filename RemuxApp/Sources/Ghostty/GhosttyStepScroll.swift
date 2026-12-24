@@ -116,6 +116,8 @@ struct GhosttyStepScroll {
     /// The same for one that hasn't answered the last reports at all, which may only be late. A coast is asked for so far
     /// ahead that its text mostly lasts as long.
     static let silentEndTime: TimeInterval = 0.15
+    /// Three pictures of a phone's screen.
+    static let longestStand: TimeInterval = 0.05
     /// A link that carried nothing for this long may be asleep, as a phone's Wi-Fi is, and is late to wake up: what isn't
     /// answered then says nothing about the text.
     static let awakeTime: TimeInterval = 0.15
@@ -289,9 +291,11 @@ struct GhosttyStepScroll {
 
     /// Lets a coast at `velocity` rows a second go past the end of the program's text and come back, once the text
     /// `shown` has got there. False when it hasn't. It goes past at the `speed` it came with, which is less than the
-    /// coast's while the text catches up with a late jump.
-    mutating func bounce(velocity: Double, shown: Double, speed: Double, at now: TimeInterval) -> Bool {
-        guard landing == nil, let first = asked.first, Double(outstanding) * velocity > 0,
+    /// coast's while the text catches up with a late jump. Text that has `stood` there too long to seem in motion stays.
+    mutating func bounce(
+        velocity: Double, shown: Double, speed: Double, stood: TimeInterval, at now: TimeInterval
+    ) -> Bool {
+        guard stood < Self.longestStand, landing == nil, let first = asked.first, Double(outstanding) * velocity > 0,
               (finger - Double(arrived)) * velocity >= 0, abs(shown - Double(arrived)) < 1, speed * velocity > 0,
               first.time - arrivedAt < Self.awakeTime,
               now - max(first.time, arrivedAt) >= max(

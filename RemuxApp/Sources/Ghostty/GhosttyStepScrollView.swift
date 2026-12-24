@@ -56,6 +56,8 @@ final class GhosttyStepScrollView: UIView {
     /// The speed of the text shown in rows a second, as it was before the last row that is here.
     private var speed: Double = 0
     private var speedFrom: (shown: Double, time: TimeInterval) = (0, 0)
+    /// When the text shown was last a row or more from the end of the text that is here.
+    private var nearedEndAt: TimeInterval = 0
     private var isCoasting = false
     /// Since when the terminal's pictures have nothing in common with the last one kept.
     private var doubtedSince: TimeInterval?
@@ -122,7 +124,11 @@ final class GhosttyStepScrollView: UIView {
     /// Whether a coast at `velocity` rows a second has got to the end of the program's text: the text goes past it and
     /// comes back by itself.
     func bounce(velocity: Double) -> Bool {
-        scroll.bounce(velocity: velocity, shown: lastShown, speed: speed, at: CACurrentMediaTime())
+        guard speed != 0 else { return false }
+        let now = CACurrentMediaTime()
+        // The last row takes its time too.
+        let stood = now - nearedEndAt - 1 / abs(speed)
+        return scroll.bounce(velocity: velocity, shown: lastShown, speed: speed, stood: stood, at: now)
     }
 
     /// A finger holds the text where it is shown, which is behind where the coast had it while answers are late.
@@ -329,8 +335,10 @@ final class GhosttyStepScrollView: UIView {
         lastAvailable = available
         let shown = available - late
         lastShown = shown
+        let isAtEnd = abs(shown - Double(scroll.arrived)) < 1
+        if !isAtEnd { nearedEndAt = now }
         if now - speedFrom.time >= Self.speedTime {
-            if abs(shown - Double(scroll.arrived)) >= 1 { speed = (shown - speedFrom.shown) / (now - speedFrom.time) }
+            if !isAtEnd { speed = (shown - speedFrom.shown) / (now - speedFrom.time) }
             speedFrom = (shown, now)
         }
 
