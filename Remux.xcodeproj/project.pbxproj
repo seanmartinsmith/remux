@@ -368,6 +368,7 @@
 		C360CABCB9137E6469E6E884 /* direct-terminal-0.9.5-03-missing.s2c.bin in Resources */ = {isa = PBXBuildFile; fileRef = 836F67AC64DD69806B46A918 /* direct-terminal-0.9.5-03-missing.s2c.bin */; };
 		C36494BE43C42789254059CC /* GhosttyAttachmentCameraPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 775A511778FC14D8E931855A /* GhosttyAttachmentCameraPicker.swift */; };
 		C37BEA72EEFDD7041F8E4059 /* GhosttyManagedSurfaceLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0CE2626790CFB617C7B39A /* GhosttyManagedSurfaceLookup.swift */; };
+		5C0A1E57A1B2C3D4E5F60016 /* LastSessionReopening.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F60015 /* LastSessionReopening.swift */; };
 		C3A8DE373D7176A8536D9523 /* RemuxAppDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCD1093451DAA47FF649549 /* RemuxAppDependencies.swift */; };
 		C50ED5B818D80A4AC7F56F2E /* TerminalRedrawWait.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB779ACC39479752A64104A2 /* TerminalRedrawWait.swift */; };
 		C5524C488C1300697E572AD5 /* RemuxLibrarySSHPrewarmCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2693DBF11402EDAEC946123A /* RemuxLibrarySSHPrewarmCoordinator.swift */; };
@@ -605,6 +606,7 @@
 		2B9BEDE9AAC2DD4552C28F67 /* HerdrTerminalEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrTerminalEngine.swift; sourceTree = "<group>"; };
 		2C034CA49D392AB2574E8403 /* GhosttyComposerSubmissionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyComposerSubmissionController.swift; sourceTree = "<group>"; };
 		2C7781E6CE6764CC877ABBC5 /* GhosttyWindowRowList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyWindowRowList.swift; sourceTree = "<group>"; };
+		5C0A1E57A1B2C3D4E5F60015 /* LastSessionReopening.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastSessionReopening.swift; sourceTree = "<group>"; };
 		2CCD1093451DAA47FF649549 /* RemuxAppDependencies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemuxAppDependencies.swift; sourceTree = "<group>"; };
 		2CE1C6C5CE07AC17AE1E96BF /* HerdrCoreLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreLiveTests.swift; sourceTree = "<group>"; };
 		2D0CE2626790CFB617C7B39A /* GhosttyManagedSurfaceLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyManagedSurfaceLookup.swift; sourceTree = "<group>"; };
@@ -1065,6 +1067,7 @@
 				76659C49175055C3E15DB226 /* RemuxActiveSessionRuntimeReducer.swift */,
 				947084E6DA45D9EFB946CF51 /* RemuxApp.swift */,
 				AFCB6407CF893F00857381C6 /* RemuxAppChrome.swift */,
+				5C0A1E57A1B2C3D4E5F60015 /* LastSessionReopening.swift */,
 				2CCD1093451DAA47FF649549 /* RemuxAppDependencies.swift */,
 				2693DBF11402EDAEC946123A /* RemuxLibrarySSHPrewarmCoordinator.swift */,
 				F5AA752EADDB9E6FBA8140A4 /* RemuxLibrarySSHPrewarmPlanner.swift */,
@@ -2070,6 +2073,7 @@
 				9592BA50118FAF15A3B1A792 /* RemuxActiveSessionRuntimeReducer.swift in Sources */,
 				8AEEBAE61E93788016C85F9F /* RemuxApp.swift in Sources */,
 				B68637E57C6D9A68925D5C08 /* RemuxAppChrome.swift in Sources */,
+				5C0A1E57A1B2C3D4E5F60016 /* LastSessionReopening.swift in Sources */,
 				C3A8DE373D7176A8536D9523 /* RemuxAppDependencies.swift in Sources */,
 				97E03948DDE68AB3A9057BBF /* RemuxCitadelSFTPClient.swift in Sources */,
 				C5524C488C1300697E572AD5 /* RemuxLibrarySSHPrewarmCoordinator.swift in Sources */,

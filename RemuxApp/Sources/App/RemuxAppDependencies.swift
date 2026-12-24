@@ -38,6 +38,8 @@ struct RemuxAppDependencies: Sendable {
     /// The zooms Remux made on Herdr servers, which a session's end takes off, kept by one session model at
     /// a time.
     let herdrZoomKeepers: HerdrZoomKeepers
+    /// nil: a launch shows Home.
+    let lastSessionReopening: LastSessionReopening?
     private let sshRootService: RemuxSSHRootService
     /// The SFTP sessions previews and attachments share, one per server transfer connection.
     private let sftpSessions: RemuxTransferSFTPSessions
@@ -110,6 +112,7 @@ struct RemuxAppDependencies: Sendable {
         trustedHostStore: TrustedHostStore,
         publicKeyInstaller: SSHPublicKeyInstaller,
         herdrOwnedZoomStore: any HerdrOwnedZoomStore = InMemoryHerdrOwnedZoomStore(),
+        lastSessionReopening: LastSessionReopening? = nil,
         sshRootService: RemuxSSHRootService = RemuxSSHRootService(),
         sftpSessions: RemuxTransferSFTPSessions = RemuxTransferSFTPSessions(),
         transportFactory: @escaping @Sendable (
@@ -184,6 +187,7 @@ struct RemuxAppDependencies: Sendable {
         self.trustedHostStore = trustedHostStore
         self.publicKeyInstaller = publicKeyInstaller
         self.herdrZoomKeepers = HerdrZoomKeepers(store: herdrOwnedZoomStore)
+        self.lastSessionReopening = lastSessionReopening
         self.sshRootService = sshRootService
         self.sftpSessions = sftpSessions
         self.transportFactory = transportFactory
@@ -253,8 +257,11 @@ struct RemuxAppDependencies: Sendable {
         // Live runs reach a lab core through a program of their own, or none, instead of the server's herdr-core.
         let herdrCoreProgram = environment[DebugLiveEnvironmentKey.herdrCoreProgram].flatMap { $0.isEmpty ? nil : $0 }
             ?? HerdrCoreLink.defaultProgram
+        // A check that seeds a connection opens it itself.
+        let reopensLastSession = DebugConnectionProfileSeeder.seededSession() == nil
 #else
         let herdrCoreProgram = HerdrCoreLink.defaultProgram
+        let reopensLastSession = true
 #endif
         return RemuxAppDependencies(
             profileRepository: FileBackedConnectionProfileRepository(rootURL: root),
@@ -269,6 +276,7 @@ struct RemuxAppDependencies: Sendable {
                 trustedHostStore: trustedHostStore
             ),
             herdrOwnedZoomStore: FileBackedHerdrOwnedZoomStore(rootURL: root),
+            lastSessionReopening: reopensLastSession ? LastSessionReopening(rootURL: root) : nil,
             herdrCoreBridgeOpener: liveHerdrCoreBridgeOpener(program: herdrCoreProgram)
         )
     }

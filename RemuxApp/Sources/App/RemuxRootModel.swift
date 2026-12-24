@@ -637,6 +637,8 @@ final class RemuxRootModel: ObservableObject {
     private var currentAppLifecyclePhase: GhosttyAppLifecyclePhase?
     /// Set on going to the background, cleared by the connection check on return.
     private var hasBeenInBackground = false
+    /// The session this launch opened by itself, until it has connected or the person has gone to Home.
+    private var reopenedSessionID: SavedWorkspace.ID?
     /// Made last in `init`, so what it runs on a usable path can reach the model.
     private var networkPathObserver: (any RemuxNetworkPathObserving)!
     private var currentSetupID: UUID?
@@ -742,6 +744,8 @@ final class RemuxRootModel: ObservableObject {
             guard setupAllowsLibraryReload else { return }
             self.terminalSettings = terminalSettings
             updateLibrary(library)
+            if await reopenLastSession() { return }
+            guard setupAllowsLibraryReload else { return }
             state = .library
             scheduleLibrarySSHPrewarm(snapshot: library)
             // Each launch check is registered before load returns, so a later
@@ -753,8 +757,23 @@ final class RemuxRootModel: ObservableObject {
         }
     }
 
+    /// Opens the session opened last, as a tap on its row does, before Home has shown. False with anything in the way:
+    /// Home then says what it is.
+    private func reopenLastSession() async -> Bool {
+        guard let reopening = dependencies.lastSessionReopening, !isOffline,
+              let (server, workspace) = library.latestProfile,
+              let sshAuth = try? await resolveSSHAuth(for: server),
+              setupAllowsLibraryReload, reopening.begin() else { return false }
+        reopenedSessionID = workspace.id
+        refreshSessions()
+        makeWay(for: workspace)
+        await open(server: server, workspace: workspace, sshAuth: sshAuth)
+        return true
+    }
+
     func showLibrary() async {
         guard setupAllowsLibraryReload else { return }
+        reopenedSessionID = nil
         do {
             let terminalSettings = try await dependencies.settingsRepository.loadSettings()
             dependencies.applyHostKeyPolicy(allowInsecureRSA: terminalSettings.allowInsecureRSAHostKeys)
@@ -1813,14 +1832,7 @@ final class RemuxRootModel: ObservableObject {
             event: "model.connect.begin",
             fields: ["workspaceID": workspaceID.uuidString]
         )
-        switch workspace.backend {
-        case .tmux:
-            cancelSessionRefreshForInteractiveConnection(serverID: server.id)
-        case .herdr, .herdrCore:
-            // The bridge shares the server's pooled SSH connection with a running discovery, so the
-            // discovery keeps running.
-            break
-        }
+        makeWay(for: workspace)
 
         guard let sshAuth = await signIn(server, for: workspaceID, by: { try await self.resolveSSHAuth(for: server) }) else { return }
         var openedWorkspace = workspace
@@ -1829,6 +1841,18 @@ final class RemuxRootModel: ObservableObject {
             openedWorkspace.sessionName = listed.name
         }
         await open(server: server, workspace: openedWorkspace, sshAuth: sshAuth)
+    }
+
+    /// Stops the discovery on its server that a session about to open can't share the SSH connection with.
+    private func makeWay(for workspace: SavedWorkspace) {
+        switch workspace.backend {
+        case .tmux:
+            cancelSessionRefreshForInteractiveConnection(serverID: workspace.serverID)
+        case .herdr, .herdrCore:
+            // The bridge shares the server's pooled SSH connection with a running discovery, so the
+            // discovery keeps running.
+            break
+        }
     }
 
     /// The sign-in a session opens with, as `resolving` reads it; nil once a failure has been taken care of: without
@@ -2395,6 +2419,14 @@ final class RemuxRootModel: ObservableObject {
                 if case .tmux(let model)? = terminalRuntimes[TerminalRuntimeAttemptKey(session: session)] {
                     claimActiveTmuxViewportIfSelectedAndActive(model, for: session)
                 }
+                if reopenedSessionID == session.id {
+                    reopenedSessionID = nil
+                    // What it draws first could still end the app.
+                    Task { [reopening = dependencies.lastSessionReopening] in
+                        try? await Task.sleep(for: .seconds(10))
+                        reopening?.end()
+                    }
+                }
                 let serverID = session.target.server.id
                 let backend = session.target.workspace.backend
                 var discovery = sessionDiscovery(for: serverID)
@@ -2411,6 +2443,11 @@ final class RemuxRootModel: ObservableObject {
             // The server's list no longer has it.
             if let session = RemuxActiveSessionCollection.session(update.workspaceID, in: activeSessions) {
                 refreshSessions(for: session.target.server.id)
+                // The launch asked for it, not a person: Home shows what there is instead.
+                if reopenedSessionID == session.id {
+                    reopenedSessionID = nil
+                    disconnectActiveSession(session.id)
+                }
             }
         case .missingSession, .staleInstance, .applied,
              .automaticReconnectStarted, .automaticReconnectSkipped:
@@ -2423,6 +2460,11 @@ final class RemuxRootModel: ObservableObject {
     }
 
     func handleAppLifecyclePhase(_ phase: GhosttyAppLifecyclePhase) {
+        // An app that leaves the screen can be closed there, which isn't the end `LastSessionReopening` looks for.
+        // Not the inactive phase a launch begins with.
+        if phase == .background || (phase != .active && currentAppLifecyclePhase == .active) {
+            dependencies.lastSessionReopening?.end()
+        }
         currentAppLifecyclePhase = phase
         if phase == .background {
             hasBeenInBackground = true

@@ -2877,6 +2877,131 @@ final class RemuxRootModelTests: XCTestCase {
         XCTAssertEqual(harness.model.library.workspaces, [workspace])
     }
 
+    // MARK: The last session at launch
+
+    func testLaunchOpensTheSessionOpenedLastWithoutShowingHomeFirst() async throws {
+        let launch = try await makeLaunch()
+        var states: [RemuxRootModel.State] = []
+        let watching = launch.harness.model.$state.sink { states.append($0) }
+
+        await launch.harness.model.load()
+
+        watching.cancel()
+        XCTAssertEqual(states, [.loading, .terminal(launch.last.id)])
+        XCTAssertEqual(launch.harness.model.activeSessions.map(\.id), [launch.last.id])
+        // Its server is asked once it has connected, as after a tap; the other one is asked now.
+        XCTAssertTrue(launch.harness.model.sessionDiscovery(for: launch.last.serverID).tmux.phase == .idle)
+        XCTAssertNotEqual(launch.harness.model.sessionDiscovery(for: launch.otherServer.id).tmux.phase, .idle)
+    }
+
+    func testLaunchShowsHomeWithoutTheSignInOfTheLastSession() async throws {
+        let launch = try await makeLaunch(savesPassword: false)
+
+        await launch.harness.model.load()
+
+        XCTAssertEqual(launch.harness.model.state, .library)
+        XCTAssertNil(launch.harness.model.connectionSetup)
+        XCTAssertTrue(launch.reopening.begin(), "nothing was opened, so nothing is marked")
+    }
+
+    func testLaunchShowsHomeOffline() async throws {
+        let launch = try await makeLaunch(networkPath: TestNetworkPath(isUsable: false))
+
+        await launch.harness.model.load()
+
+        XCTAssertEqual(launch.harness.model.state, .library)
+        XCTAssertTrue(launch.reopening.begin())
+    }
+
+    func testLaunchShowsHomeOnceAfterOneThatEndedWhileOpening() async throws {
+        let root = temporaryRoot()
+        let ended = try await makeLaunch(root: root)
+        await ended.harness.model.load()
+        // The phase a launch begins with isn't the app leaving the screen.
+        ended.harness.model.handleAppLifecyclePhase(.inactive)
+        ended.harness.model.handleAppLifecyclePhase(.active)
+
+        let next = try await makeLaunch(root: root)
+        await next.harness.model.load()
+        XCTAssertEqual(next.harness.model.state, .library)
+
+        let afterThat = try await makeLaunch(root: root)
+        await afterThat.harness.model.load()
+        XCTAssertEqual(afterThat.harness.model.state, .terminal(afterThat.last.id))
+    }
+
+    func testLaunchReopensAfterTheAppWasClosedOffScreen() async throws {
+        for leaving in [GhosttyAppLifecyclePhase.inactive, .background] {
+            let root = temporaryRoot()
+            let closed = try await makeLaunch(root: root)
+            await closed.harness.model.load()
+            closed.harness.model.handleAppLifecyclePhase(.active)
+            closed.harness.model.handleAppLifecyclePhase(leaving)
+
+            let next = try await makeLaunch(root: root)
+            await next.harness.model.load()
+            XCTAssertEqual(next.harness.model.state, .terminal(next.last.id), "\(leaving)")
+        }
+    }
+
+    func testLaunchShowsHomeWhenTheLastSessionIsGone() async throws {
+        let launch = try await makeLaunch()
+        await launch.harness.model.load()
+
+        try launch.harness.report(.disconnected(TerminalDisconnectReason(kind: .sessionEnded, message: "gone")), of: launch.last)
+
+        XCTAssertEqual(launch.harness.model.state, .library)
+        XCTAssertEqual(launch.harness.model.activeSessions, [])
+        XCTAssertNotEqual(launch.harness.model.sessionDiscovery(for: launch.last.serverID).tmux.phase, .idle)
+    }
+
+    func testASessionThatEndsAfterTheLaunchOpenedItSaysSo() async throws {
+        let launch = try await makeLaunch()
+        await launch.harness.model.load()
+
+        try launch.harness.report(.connected, of: launch.last)
+        try launch.harness.report(.disconnected(TerminalDisconnectReason(kind: .sessionEnded, message: "gone")), of: launch.last)
+
+        XCTAssertEqual(launch.harness.model.state, .terminal(launch.last.id))
+    }
+
+    func testALaunchThatCannotReachTheServerSaysSoInTheSession() async throws {
+        let launch = try await makeLaunch()
+        await launch.harness.model.load()
+
+        try launch.harness.report(.disconnected(TerminalDisconnectReason(kind: .serverUnreachable, message: "no answer")), of: launch.last)
+
+        XCTAssertEqual(launch.harness.model.state, .terminal(launch.last.id))
+    }
+
+    /// Two servers, and a session on each: the one opened last belongs to the second.
+    private func makeLaunch(
+        root: URL? = nil,
+        savesPassword: Bool = true,
+        networkPath: TestNetworkPath = TestNetworkPath()
+    ) async throws -> (harness: RemuxRootModelHarness, last: SavedWorkspace, otherServer: SavedServer, reopening: LastSessionReopening) {
+        let root = root ?? temporaryRoot()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let other = SavedServer(displayName: "Build Host", host: "build.example.test", username: "builder")
+        let server = SavedServer(displayName: "Logs Host", host: "logs.example.test", username: "logger")
+        let now = Date()
+        let last = SavedWorkspace(serverID: server.id, sessionName: "logs", lastOpenedAt: now)
+        let reopening = LastSessionReopening(rootURL: root)
+        let harness = makeHarness(
+            servers: [other, server],
+            workspaces: [
+                SavedWorkspace(serverID: other.id, sessionName: "base", lastOpenedAt: now.addingTimeInterval(-60)),
+                last,
+                SavedWorkspace(serverID: server.id, sessionName: "older", lastOpenedAt: now.addingTimeInterval(-120)),
+            ],
+            networkPath: networkPath,
+            lastSessionReopening: reopening
+        )
+        try await harness.credentialHelper.savePassword("other-secret", for: other.id)
+        if savesPassword { try await harness.credentialHelper.savePassword("secret", for: server.id) }
+        return (harness, last, other, reopening)
+    }
+
     func testLoadPrewarmsLatestSSHWorkspacePerRecentServer() async throws {
         let now = Date()
         let firstServer = SavedServer(
@@ -6287,6 +6412,7 @@ final class RemuxRootModelTests: XCTestCase {
             RemuxSSHRootService
         ) async throws -> any HerdrBridgeTransport)? = nil,
         sessionEnder: (@Sendable (SessionLocator, SessionTarget) async throws -> Void)? = nil,
+        lastSessionReopening: LastSessionReopening? = nil,
         terminalScreenModelFactory: RemuxRootModel.TerminalScreenModelFactory? = nil
     ) -> RemuxRootModelHarness {
         let profileRepository = TestConnectionProfileRepository(
@@ -6323,6 +6449,7 @@ final class RemuxRootModelTests: XCTestCase {
             credentialStore: credentialStore,
             trustedHostStore: trustedHostStore,
             publicKeyInstaller: resolvedPublicKeyInstaller,
+            lastSessionReopening: lastSessionReopening,
             transportFactory: resolvedTransportFactory,
             sshConnectionPrewarmer: resolvedSSHConnectionPrewarmer,
             sshConnectionChecker: sshConnectionChecker ?? { _, _ in },
@@ -7423,6 +7550,17 @@ private struct RemuxRootModelHarness {
     let credentialHelper: TestServerCredentialStore
     let credentialStore: TestSSHCredentialStore
     let trustedHostRoot: URL
+
+    /// Tells the model what the session's own connection came to.
+    @MainActor
+    func report(_ state: TerminalRuntimeState, of workspace: SavedWorkspace) throws {
+        let session = try XCTUnwrap(model.activeSessions.first { $0.id == workspace.id })
+        model.handleTerminalRuntimeStateUpdate(
+            TerminalRuntimeStateUpdate(
+                workspaceID: workspace.id, instanceID: session.instanceID, state: state, source: .readiness
+            )
+        )
+    }
 }
 
 private enum RootModelSetupTestError: Error {
