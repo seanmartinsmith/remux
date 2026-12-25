@@ -104,6 +104,15 @@ enum GhosttyAttachmentStagingStore {
         }
     }
 
+    /// Drafts end with the app, but their files stay when it is killed, and a video can be large.
+    static func removeLeftovers() {
+        let leftovers = (try? FileManager.default.contentsOfDirectory(at: stagingRoot(), includingPropertiesForKeys: nil)) ?? []
+        guard !leftovers.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for folder in leftovers { try? FileManager.default.removeItem(at: folder) }
+        }
+    }
+
     static func stagingRoot(fileManager: FileManager = .default) -> URL {
         fileManager.temporaryDirectory
             .appendingPathComponent(directoryName, isDirectory: true)

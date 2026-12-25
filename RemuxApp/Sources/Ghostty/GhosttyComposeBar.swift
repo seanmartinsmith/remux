@@ -310,7 +310,8 @@ struct GhosttyComposeBar: View {
                 if submissionState.isSending, attachmentUploadCount > 0 {
                     GhosttyComposerAttachmentProgress(
                         uploadCount: attachmentUploadCount,
-                        progress: attachmentTransferProgress
+                        progress: attachmentTransferProgress,
+                        onStop: composer.stopAttachmentTransfer
                     )
                 }
             }
@@ -1292,21 +1293,34 @@ private struct GhosttyComposerAttachmentStrip: View {
 private struct GhosttyComposerAttachmentProgress: View {
     let uploadCount: Int
     let progress: GhosttyAttachmentTransferProgress?
+    let onStop: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            ProgressView(value: progressFraction)
-                .tint(.blue)
+            HStack(spacing: 8) {
+                ProgressView(value: progressFraction)
+                    .tint(.blue)
 
-            Text(progressLabel)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(GhosttyPhoneChromePalette.chromeSecondaryForeground)
-                .lineLimit(1)
+                Text(progressLabel)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(GhosttyPhoneChromePalette.chromeSecondaryForeground)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(progressAccessibilityLabel)
+            .accessibilityIdentifier("terminal.composer.attachment-progress")
+
+            Button("Stop", action: onStop)
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Stop upload")
+                .accessibilityIdentifier("terminal.composer.attachment-progress.stop")
         }
         .padding(.horizontal, GhosttyComposerAttachmentInset.horizontal)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(progressAccessibilityLabel)
-        .accessibilityIdentifier("terminal.composer.attachment-progress")
     }
 
     private var progressFraction: Double {

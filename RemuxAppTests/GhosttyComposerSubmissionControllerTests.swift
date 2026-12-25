@@ -363,6 +363,40 @@ final class GhosttyComposerAttachmentPrepareTests: XCTestCase {
         XCTAssertEqual(composer.attachments.count, 1)
     }
 
+    func testAnUploadCanBeStoppedAndKeepsTheMessageAndThePhoneAwake() async throws {
+        let composer = GhosttyComposerModel()
+        let service = EndlessAttachmentTransferService()
+        composer.addPastedFile(try makeTemporaryFile(), preparing: service)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !composer.areAttachmentsReady, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        composer.draft = "look at this"
+        composer.submit(to: GhosttyComposerSubmissionDestination(
+            workspaceID: UUID(),
+            surfaceID: UUID(),
+            destinationLabel: nil,
+            makeAttachmentTransferService: { service },
+            prepareTerminalInput: {},
+            sendPaste: { _ in
+                XCTFail("a stopped upload sends nothing")
+                return true
+            },
+            sendEnter: { true }
+        ))
+        while composer.attachmentTransferUploadCount == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+
+        composer.stopAttachmentTransfer()
+        while composer.isSubmitting, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+
+        XCTAssertFalse(composer.isSubmitting)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        XCTAssertEqual(composer.draft, "look at this")
+        XCTAssertEqual(composer.attachments.count, 1)
+        XCTAssertEqual(composer.statusMessage, "Upload canceled.")
+    }
+
     func testAddingChosenFilesPreparesTheDestinationsTransferOnce() async throws {
         let composer = GhosttyComposerModel()
         let service = PrepareRecordingAttachmentTransferService()
@@ -550,6 +584,18 @@ final class GhosttyComposerAttachmentPrepareTests: XCTestCase {
         let url = directory.appendingPathComponent("report.txt")
         try Data("hello".utf8).write(to: url)
         return url
+    }
+}
+
+private struct EndlessAttachmentTransferService: GhosttyAttachmentTransferService {
+    func prepare() async {}
+
+    func transfer(
+        _ job: GhosttyAttachmentTransferJob,
+        progress: @escaping GhosttyAttachmentTransferProgressHandler
+    ) async throws -> GhosttyAttachmentTransferResult {
+        try await Task.sleep(for: .seconds(60))
+        throw GhosttyAttachmentTransferError.uploadFailed(remotePath: "nobody stopped it")
     }
 }
 

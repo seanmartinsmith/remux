@@ -99,7 +99,13 @@ final class GhosttyComposerModel: ObservableObject {
     private var photosNamed = 0
     @Published var statusMessage: String?
     @Published private(set) var isSubmitting = false
-    @Published private var attachmentTransferState: AttachmentTransferState?
+    @Published private var attachmentTransferState: AttachmentTransferState? {
+        didSet {
+            // The phone locking itself would suspend the app, and a long upload with it.
+            guard (oldValue == nil) != (attachmentTransferState == nil) else { return }
+            UIApplication.shared.isIdleTimerDisabled = attachmentTransferState != nil
+        }
+    }
 
     let dictationController: GhosttyComposerDictationController
 
@@ -122,6 +128,7 @@ final class GhosttyComposerModel: ObservableObject {
 
     isolated deinit {
         submissionTask?.cancel()
+        if attachmentTransferState != nil { UIApplication.shared.isIdleTimerDisabled = false }
         for job in attachmentPreparationJobs.values {
             job.task?.cancel()
         }
@@ -233,8 +240,10 @@ final class GhosttyComposerModel: ObservableObject {
         )
         guard !pendingAttachments.isEmpty else { return [] }
 
-        photosNamed += pendingAttachments.count { $0.kind == .photo }
-        attachments = attachments.map { $0.numberedAsFirstPhoto() } + pendingAttachments
+        let photosAdded = pendingAttachments.count { $0.kind == .photo }
+        photosNamed += photosAdded
+        if photosAdded > 0 { attachments = attachments.map { $0.numberedAsFirstPhoto() } }
+        attachments += pendingAttachments
         statusMessage = nil
         return pendingAttachments
     }
@@ -347,6 +356,12 @@ final class GhosttyComposerModel: ObservableObject {
         }
     }
 
+    /// Stops the upload under way. The message and its attachments stay.
+    func stopAttachmentTransfer() {
+        guard attachmentTransferState != nil else { return }
+        submissionTask?.cancel()
+    }
+
     private func performSubmission(
         _ session: GhosttyComposerSessionState,
         to destination: GhosttyComposerSubmissionDestination
@@ -379,11 +394,17 @@ final class GhosttyComposerModel: ObservableObject {
                         self?.attachmentTransferState?.progress = progress
                     }
                 }
+                // Stopped as the last piece arrived: nothing is sent all the same.
+                guard !Task.isCancelled else { throw GhosttyAttachmentTransferError.cancelled }
                 attachmentText = GhosttyAttachmentTerminalInsertionFormatter.insertionText(
                     for: result
                 )
             } catch {
-                finishBeforeDelivery(status: attachmentSendFailureMessage(for: error))
+                finishBeforeDelivery(
+                    status: attachmentSendFailureMessage(
+                        for: Task.isCancelled ? GhosttyAttachmentTransferError.cancelled : error
+                    )
+                )
                 return
             }
             attachmentTransferState = nil

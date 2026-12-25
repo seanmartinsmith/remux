@@ -386,9 +386,9 @@ struct GhosttyAttachmentPreviewSheet: View {
         return attachments.first(where: \.isPreviewable) ?? attachments.first
     }
 
-    /// A picture needs no title; a file is known by its name.
+    /// A picture needs no title; a file or a video is known by its name.
     private var navigationTitle: String {
-        guard let selectedAttachment, selectedAttachment.kind == .file else { return "" }
+        guard let selectedAttachment, [.file, .video].contains(selectedAttachment.kind) else { return "" }
         return selectedAttachment.title
     }
 

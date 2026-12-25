@@ -28,6 +28,7 @@ enum GhosttyKitBuildModePolicy {
 struct RemuxApp: App {
     init() {
         GhosttyKeyboardWindowTracker.shared.start()
+        GhosttyAttachmentStagingStore.removeLeftovers()
         #if !DEBUG
         if let failure = GhosttyKitBuildModePolicy.releaseValidationFailure(
             for: ghostty_info().build_mode
