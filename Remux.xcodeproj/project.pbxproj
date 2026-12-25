@@ -422,6 +422,7 @@
 		E0787109BFFDE0C211C26BFB /* GhosttyScrollPhysicsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 216C560F444E51EAEA88D748 /* GhosttyScrollPhysicsView.swift */; };
 		5C0A1E57A1B2C3D4E5F60004 /* GhosttyStepScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F60003 /* GhosttyStepScrollView.swift */; };
 		5C0A1E57A1B2C3D4E5F60002 /* GhosttyStepScroll.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F60001 /* GhosttyStepScroll.swift */; };
+		5C0A1E57A1B2C3D4E5F600F2 /* TmuxClosedWindowNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F600F1 /* TmuxClosedWindowNotice.swift */; };
 		5C0A1E57A1B2C3D4E5F60008 /* TerminalHeldCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F60007 /* TerminalHeldCommand.swift */; };
 		5C0A1E57A1B2C3D4E5F6000C /* TerminalBackSwipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F6000B /* TerminalBackSwipe.swift */; };
 		5C0A1E57A1B2C3D4E5F60014 /* TerminalBackPictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0A1E57A1B2C3D4E5F60013 /* TerminalBackPictures.swift */; };
@@ -580,6 +581,7 @@
 		216C560F444E51EAEA88D748 /* GhosttyScrollPhysicsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyScrollPhysicsView.swift; sourceTree = "<group>"; };
 		5C0A1E57A1B2C3D4E5F60003 /* GhosttyStepScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyStepScrollView.swift; sourceTree = "<group>"; };
 		5C0A1E57A1B2C3D4E5F60001 /* GhosttyStepScroll.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhosttyStepScroll.swift; sourceTree = "<group>"; };
+		5C0A1E57A1B2C3D4E5F600F1 /* TmuxClosedWindowNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TmuxClosedWindowNotice.swift; sourceTree = "<group>"; };
 		5C0A1E57A1B2C3D4E5F60007 /* TerminalHeldCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalHeldCommand.swift; sourceTree = "<group>"; };
 		5C0A1E57A1B2C3D4E5F6000B /* TerminalBackSwipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalBackSwipe.swift; sourceTree = "<group>"; };
 		5C0A1E57A1B2C3D4E5F60013 /* TerminalBackPictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalBackPictures.swift; sourceTree = "<group>"; };
@@ -1045,6 +1047,7 @@
 				78CD307268384537F5CF1219 /* TmuxPaneSurface.swift */,
 				6B19046A43739DE9328A3612 /* TmuxScreenModel.swift */,
 				E6264B24DDF73BB7A9ACA1D7 /* TmuxSessionController.swift */,
+				5C0A1E57A1B2C3D4E5F600F1 /* TmuxClosedWindowNotice.swift */,
 				575EDAA61B2B7A0B241A5E4D /* TmuxSessionLink.swift */,
 				D507C4F64535720BC9A3F665 /* TmuxTerminalScreenAdapter.swift */,
 				DB8184BF6C8C3A418E9BD893 /* TmuxTerminalSession.swift */,
@@ -1984,6 +1987,7 @@
 				E0787109BFFDE0C211C26BFB /* GhosttyScrollPhysicsView.swift in Sources */,
 				5C0A1E57A1B2C3D4E5F60004 /* GhosttyStepScrollView.swift in Sources */,
 				5C0A1E57A1B2C3D4E5F60002 /* GhosttyStepScroll.swift in Sources */,
+				5C0A1E57A1B2C3D4E5F600F2 /* TmuxClosedWindowNotice.swift in Sources */,
 				5C0A1E57A1B2C3D4E5F60008 /* TerminalHeldCommand.swift in Sources */,
 				5C0A1E57A1B2C3D4E5F6000C /* TerminalBackSwipe.swift in Sources */,
 				5C0A1E57A1B2C3D4E5F60014 /* TerminalBackPictures.swift in Sources */,

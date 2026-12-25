@@ -243,6 +243,7 @@ final class TmuxSessionController: @unchecked Sendable {
     private var zoomsInFlight: [TmuxWindowID: ZoomInFlight] = [:]
     private var didQueryZoomMarks = false
     private var client: ghostty_tmux_client_t?
+    private var closedWindowNotice = TmuxClosedWindowNotice()
     private var state: SessionState = .detached(nil)
     private var topology: TopologySnapshot?
     private var clientSize: ClientSize?
@@ -444,7 +445,7 @@ final class TmuxSessionController: @unchecked Sendable {
         queue.async { [self, data] in
             guard let client, !shuttingDown else { return }
             let applyStart = GhosttyRuntimeTrace.perfEnabled ? GhosttyRuntimeTrace.nowNanos() : 0
-            let result = data.withUnsafeBytes { bytes in
+            let result = closedWindowNotice.added(to: data).withUnsafeBytes { bytes in
                 ghostty_tmux_client_feed(
                     client,
                     bytes.bindMemory(to: UInt8.self).baseAddress,
@@ -782,7 +783,7 @@ final class TmuxSessionController: @unchecked Sendable {
         case GHOSTTY_TMUX_COMMAND_SKIPPED:
             break
         case GHOSTTY_TMUX_COMMAND_ERROR_BLOCK:
-            _ = decodeTmuxString(completion.body)
+            guard !Self.isAboutWindowThatIsGone(request, answer: decodeTmuxString(completion.body)) else { break }
             DispatchQueue.main.async { self.callbacks.onRequestFailed(request) }
         default:
             DispatchQueue.main.async { self.callbacks.onRequestFailed(request) }
@@ -1402,11 +1403,19 @@ final class TmuxSessionController: @unchecked Sendable {
         _ = drainOutbound()
     }
 
+    /// A window can end by itself while the user is on their way to close or pick it. Then nothing failed: it is off
+    /// the list, or the `%window-close` that takes it off is on its way.
+    private static func isAboutWindowThatIsGone(_ request: Request, answer: String) -> Bool {
+        switch request {
+        case .closeWindow, .selectWindow: answer.hasPrefix("can't find window") || answer.hasPrefix("can't find pane")
+        default: false
+        }
+    }
+
     private func enqueueWindowClosure(_ windowID: TmuxWindowID) {
         preconditionOnWriterQueue()
-        guard !awaitingTopologyMutationSettlement,
-              topology?.windows.contains(where: { $0.id == windowID }) == true
-        else {
+        if let topology, !topology.windows.contains(where: { $0.id == windowID }) { return }
+        guard !awaitingTopologyMutationSettlement, topology != nil else {
             reportRequestFailure(.closeWindow)
             return
         }
@@ -1457,12 +1466,11 @@ final class TmuxSessionController: @unchecked Sendable {
         drainOutbound: Bool
     ) {
         preconditionOnWriterQueue()
-        guard let topology,
-              let window = topology.windows.first(where: { $0.id == windowID })
-        else {
+        guard let topology else {
             reportRequestFailure(.selectWindow)
             return
         }
+        guard let window = topology.windows.first(where: { $0.id == windowID }) else { return }
         let paneID = preferredPaneID ?? window.activePaneID
         if topology.activeWindowID == windowID {
             let claimedViewport = admitActiveViewportClaimIfNeeded()
