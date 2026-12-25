@@ -170,11 +170,15 @@ final class TerminalHeldCommandTests: XCTestCase {
         XCTAssertEqual(wrapped.first, GhosttyTerminalCell(row: 1, column: 5))
         XCTAssertEqual(wrapped.last, GhosttyTerminalCell(row: 2, column: 23))
         XCTAssertTrue(wrapped.isPlainlyCommand)
+        XCTAssertTrue(wrapped.isWhole("! printf '%s\\n' \"one long command that has\n     to wrap on a phone\"  "))
+        XCTAssertFalse(wrapped.isWhole("! printf '%s\\n' \"one long command that has\n     to wrap on a phone"))
 
         let short = try XCTUnwrap(TerminalHeldCommand.find(rows: rows, heldRow: 4, columns: 49))
         XCTAssertEqual(short.first, GhosttyTerminalCell(row: 4, column: 2))
         XCTAssertEqual(short.last, GhosttyTerminalCell(row: 4, column: 7))
         XCTAssertTrue(short.isPlainlyCommand)
+        XCTAssertTrue(short.isWhole("! date"))
+        XCTAssertFalse(short.isWhole("! dat"))
 
         XCTAssertEqual(TerminalHeldCommand.find(rows: rows, heldRow: 5, columns: 49)?.isPlainlyCommand, false)
     }

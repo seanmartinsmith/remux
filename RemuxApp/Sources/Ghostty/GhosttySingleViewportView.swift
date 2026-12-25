@@ -1079,13 +1079,18 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         in control: GhosttyKitControlSurface
     ) -> GhosttyLocalSelectionOutcome? {
         guard let first = control.point(ofViewportCell: command.first),
-              let last = control.point(ofViewportCell: command.last),
-              case .snapshot(let word) = surface.selectWord(at: first), word.isActive,
-              case .snapshot(let all) = surface.setSelectionEndpoint(
-                  GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END, at: last
-              ), all.isActive
+              case .snapshot(let word) = surface.selectWord(at: first), word.isActive
         else { return nil }
-        return .snapshot(all)
+        for column in command.last.column ..< max(control.viewportSize.columns, command.last.column + 1) {
+            let cell = GhosttyTerminalCell(row: command.last.row, column: column)
+            guard let last = control.point(ofViewportCell: cell),
+                  case .snapshot(let all) = surface.setSelectionEndpoint(
+                      GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END, at: last
+                  ), all.isActive
+            else { return nil }
+            if control.readSelection().map(command.isWhole) == true { return .snapshot(all) }
+        }
+        return nil
     }
 
     private func invalidateSelectionMenu() {
@@ -1699,8 +1704,14 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 UIPasteboard.general.string = target
             })
         }
+        // A command selected over all its rows is copied as the one line it is, as Put in Prompt puts it in.
+        let commandText = heldCommand?.isPlainlyCommand == true ? promptText : nil
         actions.append(
             UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                if let commandText {
+                    UIPasteboard.general.string = commandText
+                    return
+                }
                 guard let (surface, _) = self?.exactLocalSelectionSurface(),
                       let source = self?.selectionSource
                 else { return }

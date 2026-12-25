@@ -9,7 +9,10 @@ struct TerminalHeldCommand: Equatable {
     let text: String
     /// Where it starts and ends on screen.
     let first: GhosttyTerminalCell
+    /// With each character counted as one cell: characters two cells wide put its real end further right.
     let last: GhosttyTerminalCell
+    /// Its text in the last of its rows.
+    let lastRowText: String
 
     /// A line that starts with `!` is a command and nothing else, so a hold selects all of it. Any other line can be
     /// prose, where a hold selects the word to copy.
@@ -24,6 +27,11 @@ struct TerminalHeldCommand: Equatable {
         let characters = text.indices.filter { !text[$0].isWhitespace }
         let part = characters.map { text[$0] }.firstRange(of: selection.filter { !$0.isWhitespace })
         return part.map { String(text[characters[$0.lowerBound] ... characters[$0.upperBound - 1]]) } ?? selection
+    }
+
+    /// Whether `selection`, which starts where the command does, reaches its end.
+    func isWhole(_ selection: String) -> Bool {
+        selection.split(whereSeparator: \.isNewline).last.map { $0.trimmingCharacters(in: .whitespaces) } == lastRowText
     }
 
     /// Whether something stands right before a program's cursor, which text put in there would run into.
@@ -59,7 +67,8 @@ struct TerminalHeldCommand: Equatable {
         return TerminalHeldCommand(
             text: line.text,
             first: GhosttyTerminalCell(row: UInt64(line.first), column: UInt16(clamping: line.firstColumn)),
-            last: GhosttyTerminalCell(row: UInt64(line.last), column: UInt16(clamping: line.lastColumn))
+            last: GhosttyTerminalCell(row: UInt64(line.last), column: UInt16(clamping: line.lastColumn)),
+            lastRowText: line.lastRowText
         )
     }
 
@@ -113,6 +122,7 @@ struct TerminalHeldCommand: Equatable {
         private(set) var last: Int
         let firstColumn: Int
         var lastColumn: Int { lastRow.indent + lastRow.text.count - 1 }
+        var lastRowText: String { first == last ? text : lastRow.text }
         /// Where the rows it is wrapped onto start: a program starts them where its text starts, whatever the line's
         /// own indent, and under the text of a list item.
         private let hang: Int
