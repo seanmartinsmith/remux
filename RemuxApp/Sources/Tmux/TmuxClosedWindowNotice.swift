@@ -1,11 +1,9 @@
 import Foundation
 
-/// tmux 3.8 says `%window-close @1` when a window leaves the client's own session. GhosttyKit passes over that line and
-/// takes a window off its list only for `%unlinked-window-close @1`, so a closed window would stay in it. This puts the
-/// line GhosttyKit knows right behind the one tmux sent; nothing tmux sent is held back or changed.
-///
-/// tmux sends the same line when one of two links to a window goes; the window then leaves the list although the
-/// session still has it.
+/// tmux 3.8 says `%window-close @1` when a window leaves the client's own session. GhosttyKit passes over that line, so a
+/// closed window would stay in its list. The line alone doesn't say the window is gone: tmux sends it too when another
+/// session lets go of a window this one still has. So this puts a `%window-add @1` right behind it, for which GhosttyKit
+/// asks tmux for the windows there are. Nothing tmux sent is held back or changed.
 struct TmuxClosedWindowNotice {
     /// No line that matters here is longer.
     private static let longestLine = 64
@@ -54,7 +52,7 @@ struct TmuxClosedWindowNotice {
             openBlock = parts[1]
             return nil
         case "%window-close":
-            return "%unlinked-window-close \(parts[1])\n"
+            return "%window-add \(parts[1])\n"
         default:
             return nil
         }

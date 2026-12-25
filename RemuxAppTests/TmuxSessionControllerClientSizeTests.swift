@@ -1290,14 +1290,14 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
     /// What tmux 3.8 sends for a window of the client's own session: closed from here, ended by itself in the
     /// background, and ended while it is shown.
     func testAWindowThatEndsLeavesTheList() async throws {
-        for (listed, closeFromHere, message, left) in [
-            (Self.twoSinglePaneWindows, true, "%window-close @1\n", 0),
-            (Self.twoSinglePaneWindows, false, "%window-close @1\n", 0),
-            (Self.twoSinglePaneWindows, false, "%session-window-changed $42 @1\n%window-close @0\n", 1),
-        ] as [(String, Bool, String, TmuxWindowID)] {
+        for (closeFromHere, message, left, pane) in [
+            (true, "%window-close @1\n", 0, 0),
+            (false, "%window-close @1\n", 0, 0),
+            (false, "%session-window-changed $42 @1\n%window-close @0\n", 1, 1),
+        ] as [(Bool, String, TmuxWindowID, Int)] {
             let topologyRecorder = ControllerTopologyRecorder()
             let harness = try await readyController(
-                listWindowsBody: listed,
+                listWindowsBody: Self.twoSinglePaneWindows,
                 expectedPaneCount: 2,
                 callbacks: .init(onTopology: { topologyRecorder.append($0) })
             )
@@ -1305,13 +1305,22 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
             if closeFromHere {
                 harness.controller.requestCloseWindow(windowID: 1)
                 harness.controller.pump(Data(responseBlock(commandNumber: &nextCommandNumber).utf8))
+                await drain(harness.controller)
+                XCTAssertEqual(harness.recorder.takeStrings(), ["kill-window -t @1\n"])
             }
             harness.controller.pump(Data(message.utf8))
             await drain(harness.controller)
+            XCTAssertEqual(Self.windowListRequests(in: harness.recorder.takeStrings()), 1, message)
 
+            harness.controller.pump(Data(responseBlock(
+                commandNumber: &nextCommandNumber,
+                body: Self.onlyWindow(Int(left.rawValue), paneID: pane)
+            ).utf8))
+            await drain(harness.controller)
             let topology = try XCTUnwrap(topologyRecorder.latest)
             XCTAssertEqual(topology.windows.map(\.id), [left], message)
             XCTAssertEqual(topology.activeWindowID, left, message)
+
             _ = harness.recorder.takeStrings()
             harness.controller.requestCloseWindow(windowID: left)
             await drain(harness.controller)
@@ -1319,49 +1328,67 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
         }
     }
 
-    func testAWindowCloseThatArrivesInPiecesIsHeard() async throws {
-        let message = Array("%window-close @1\n".utf8)
-        for cut in 1..<message.count {
-            let topologyRecorder = ControllerTopologyRecorder()
-            let harness = try await readyController(
-                listWindowsBody: Self.twoSinglePaneWindows,
-                expectedPaneCount: 2,
-                callbacks: .init(onTopology: { topologyRecorder.append($0) })
-            )
-            harness.controller.pump(Data("%output %0 text\n".utf8 + message[..<cut]))
-            harness.controller.pump(Data(message[cut...]))
-            await drain(harness.controller)
-            XCTAssertEqual(topologyRecorder.latest?.windows.map(\.id), [0], "cut after \(cut)")
-        }
-    }
-
-    /// A captured pane can show the very text of tmux's messages, the end of another block included.
-    func testACommandsAnswerThatReadsLikeAWindowCloseClosesNothing() async throws {
+    /// tmux says the same when another session lets go of a window this one still has.
+    func testAWindowThatIsStillThereStaysInTheList() async throws {
         let topologyRecorder = ControllerTopologyRecorder()
         let harness = try await readyController(
             listWindowsBody: Self.twoSinglePaneWindows,
             expectedPaneCount: 2,
             callbacks: .init(onTopology: { topologyRecorder.append($0) })
         )
+        var nextCommandNumber = harness.nextCommandNumber
+        harness.controller.pump(Data("%window-close @1\n".utf8))
+        await drain(harness.controller)
+        XCTAssertEqual(topologyRecorder.latest?.windows.map(\.id), [0, 1])
+        harness.controller.pump(Data(responseBlock(
+            commandNumber: &nextCommandNumber,
+            body: Self.twoSinglePaneWindows
+        ).utf8))
+        await drain(harness.controller)
+        XCTAssertEqual(topologyRecorder.latest?.windows.map(\.id), [0, 1])
+    }
+
+    func testAWindowCloseThatArrivesInPiecesIsHeard() async throws {
+        let message = Array("%window-close @1\n".utf8)
+        for cut in 1..<message.count {
+            let harness = try await readyController(
+                listWindowsBody: Self.twoSinglePaneWindows,
+                expectedPaneCount: 2
+            )
+            harness.controller.pump(Data("%output %0 text\n".utf8 + message[..<cut]))
+            harness.controller.pump(Data(message[cut...]))
+            await drain(harness.controller)
+            XCTAssertEqual(Self.windowListRequests(in: harness.recorder.takeStrings()), 1, "cut after \(cut)")
+        }
+    }
+
+    /// A captured pane can show the very text of tmux's messages, the end of another block included.
+    func testACommandsAnswerThatReadsLikeAWindowCloseIsNone() async throws {
+        let harness = try await readyController(
+            listWindowsBody: Self.twoSinglePaneWindows,
+            expectedPaneCount: 2
+        )
         let answered = expectation(description: "the command is answered")
         XCTAssertTrue(harness.controller.sendTrackedInput(paneID: 0, Data([0x61])) { succeeded in
             XCTAssertTrue(succeeded)
             answered.fulfill()
         })
+        await drain(harness.controller)
+        _ = harness.recorder.takeStrings()
         var nextCommandNumber = harness.nextCommandNumber
         harness.controller.pump(Data(responseBlock(
             commandNumber: &nextCommandNumber,
             body: "%begin 1 1 1\n%window-close @1\n%end 1 1 1\n%window-close @1\n"
         ).utf8))
         await fulfillment(of: [answered], timeout: 1)
-        XCTAssertEqual(topologyRecorder.latest?.windows.map(\.id), [0, 1])
+        XCTAssertEqual(harness.recorder.takeStrings(), [])
 
         harness.controller.pump(Data("%window-close @1\n".utf8))
         await drain(harness.controller)
-        XCTAssertEqual(topologyRecorder.latest?.windows.map(\.id), [0])
+        XCTAssertEqual(Self.windowListRequests(in: harness.recorder.takeStrings()), 1)
     }
 
-    /// The window ended before the tap, or before tmux read the command.
+    /// The window ended before tmux read the command, or before the tap.
     func testClosingOrPickingAWindowThatIsGoneIsNoFailure() async throws {
         let topologyRecorder = ControllerTopologyRecorder()
         let failures = RequestFailureRecorder()
@@ -1374,42 +1401,26 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
             )
         )
         var nextCommandNumber = harness.nextCommandNumber
+        let gone = "can't find window: @1"
 
+        harness.controller.requestSelectWindow(windowID: 1)
+        harness.controller.pump(Data(errorBlock(commandNumber: &nextCommandNumber, body: gone).utf8))
         harness.controller.requestCloseWindow(windowID: 1)
-        harness.controller.pump(Data(
-            (errorBlock(commandNumber: &nextCommandNumber, body: "can't find window: @1") + "%window-close @1\n").utf8
-        ))
+        harness.controller.pump(Data((errorBlock(commandNumber: &nextCommandNumber, body: gone) + "%window-close @1\n").utf8))
+        harness.controller.pump(Data(responseBlock(
+            commandNumber: &nextCommandNumber,
+            body: Self.onlyWindow(0, paneID: 0)
+        ).utf8))
         await drain(harness.controller)
-        XCTAssertEqual(harness.recorder.takeStrings(), ["kill-window -t @1\n"])
         XCTAssertEqual(topologyRecorder.latest?.windows.map(\.id), [0])
+        _ = harness.recorder.takeStrings()
 
         harness.controller.requestCloseWindow(windowID: 1)
         harness.controller.requestSelectWindow(windowID: 1, preferredPaneID: 1)
         await drain(harness.controller)
         XCTAssertEqual(harness.recorder.takeStrings(), [])
 
-        // Any other answer is still a failure, and the last one, so that nothing before it was one.
-        harness.controller.requestCloseWindow(windowID: 0)
-        harness.controller.pump(Data(errorBlock(commandNumber: &nextCommandNumber, body: "no space left").utf8))
-        try await waitUntil("a close that failed was not reported") {
-            await !failures.requests().isEmpty
-        }
-        let reported = await failures.requests()
-        XCTAssertEqual(reported, [.closeWindow])
-    }
-
-    func testPickingAWindowThatEndsBeforeTmuxReadsTheCommandIsNoFailure() async throws {
-        let failures = RequestFailureRecorder()
-        let harness = try await readyController(
-            listWindowsBody: Self.twoSinglePaneWindows,
-            expectedPaneCount: 2,
-            callbacks: .init(onRequestFailed: { request in Task { await failures.append(request) } })
-        )
-        var nextCommandNumber = harness.nextCommandNumber
-        harness.controller.requestSelectWindow(windowID: 1)
-        harness.controller.pump(Data(
-            ("%window-close @1\n" + errorBlock(commandNumber: &nextCommandNumber, body: "can't find window: @1")).utf8
-        ))
+        // Any other answer is still a failure, and the only one.
         harness.controller.requestCloseWindow(windowID: 0)
         harness.controller.pump(Data(errorBlock(commandNumber: &nextCommandNumber, body: "no space left").utf8))
         try await waitUntil("a close that failed was not reported") {
@@ -1826,6 +1837,17 @@ final class TmuxSessionControllerClientSizeTests: XCTestCase {
             firstHydrationCommandNumber: firstHydrationCommandNumber,
             hydrationCommandCount: hydrationCommands.count,
             hydrationCommands: hydrationCommands
+        )
+    }
+
+    private static func windowListRequests(in writes: [String]) -> Int {
+        writes.joined().components(separatedBy: "list-windows -F").count - 1
+    }
+
+    private static func onlyWindow(_ id: Int, paneID: Int) -> String {
+        let layout = ["b7dd,83x44,0,0,0", "b7de,83x44,0,0,1"][paneID]
+        return windowRecord(
+            id: id, active: true, paneID: paneID, layout: layout, visibleLayout: layout, name: "window-\(id)"
         )
     }
 
