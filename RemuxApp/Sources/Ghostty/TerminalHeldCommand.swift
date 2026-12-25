@@ -5,11 +5,37 @@ import Foundation
 /// A full-screen program wraps its text itself, so the terminal only has rows. Two rows are taken for one wrapped line
 /// when the lower one's first word wouldn't have fitted on the upper one. Two commands under each other look just the
 /// same when the first happens to end that close to the edge; nothing on screen tells them apart.
-enum TerminalHeldCommand {
+struct TerminalHeldCommand: Equatable {
+    let text: String
+    /// Where it starts and ends on screen.
+    let first: GhosttyTerminalCell
+    let last: GhosttyTerminalCell
+
+    /// A line that starts with `!` is a command and nothing else, so a hold selects all of it. Any other line can be
+    /// prose, where a hold selects the word to copy.
+    var isPlainlyCommand: Bool { text.hasPrefix("!") && text.count > 1 }
+
+    /// What the reader has selected since, given as the text of the rows it spans: as one line where it stays within the
+    /// command, otherwise as it is. Nil when only blanks are selected.
+    func selected(_ selection: String) -> String? {
+        let selection = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard selection.contains(where: \.isNewline) else { return selection.isEmpty ? nil : selection }
+        // The rows break the line, pad it and indent it, but only with blanks.
+        let characters = text.indices.filter { !text[$0].isWhitespace }
+        let part = characters.map { text[$0] }.firstRange(of: selection.filter { !$0.isWhitespace })
+        return part.map { String(text[characters[$0.lowerBound] ... characters[$0.upperBound - 1]]) } ?? selection
+    }
+
+    /// Whether something stands right before a program's cursor, which text put in there would run into.
+    static func needsSpace(rows: [String], cursor: GhosttyTerminalCell) -> Bool {
+        guard cursor.column > 0, let row = rows.dropFirst(Int(cursor.row)).first else { return false }
+        return row.dropFirst(Int(cursor.column) - 1).first?.isWhitespace == false
+    }
+
     /// `rows` are the terminal's, from the top, and `columns` is the width the program wraps at. Nil when nothing is
     /// on the held row, or when the command runs past the part of the program's text that is on screen. Each character
     /// counts as one column.
-    static func text(rows: [String], heldRow: Int, columns: Int) -> String? {
+    static func find(rows: [String], heldRow: Int, columns: Int) -> TerminalHeldCommand? {
         // While it is scrolled back, Claude Code keeps the person's last message in the first row, above the text.
         let top = rows.first.map { Row($0).mark == "❯" } == true ? 1 : 0
         guard heldRow >= top, heldRow < rows.count else { return nil }
@@ -29,7 +55,12 @@ enum TerminalHeldCommand {
 
         let startsAboveScreen = line.first == top && !Row(rows[top]).opensBlock
         let endsBelowText = rows.indices.contains(line.last + 1) && endsText(rows[line.last + 1])
-        return line.text.isEmpty || startsAboveScreen || endsBelowText ? nil : line.text
+        guard !line.text.isEmpty, !startsAboveScreen, !endsBelowText else { return nil }
+        return TerminalHeldCommand(
+            text: line.text,
+            first: GhosttyTerminalCell(row: UInt64(line.first), column: UInt16(clamping: line.firstColumn)),
+            last: GhosttyTerminalCell(row: UInt64(line.last), column: UInt16(clamping: line.lastColumn))
+        )
     }
 
     /// The rows around `heldRow` with no blank row, end of the text or start of another message between them.
@@ -80,6 +111,8 @@ enum TerminalHeldCommand {
         private(set) var text: String
         let first: Int
         private(set) var last: Int
+        let firstColumn: Int
+        var lastColumn: Int { lastRow.indent + lastRow.text.count - 1 }
         /// Where the rows it is wrapped onto start: a program starts them where its text starts, whatever the line's
         /// own indent, and under the text of a list item.
         private let hang: Int
@@ -90,6 +123,7 @@ enum TerminalHeldCommand {
             text = String(row.text.dropFirst(marker.count))
             first = index
             last = index
+            firstColumn = row.indent + marker.count
             hang = marker.isEmpty ? base : row.indent + marker.count
             lastRow = row
         }

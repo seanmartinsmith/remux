@@ -518,7 +518,7 @@ final class GhosttyKitControlSurface {
     }
 
     /// The middle of a cell of the viewport.
-    private func point(ofViewportCell cell: GhosttyTerminalCell) -> CGPoint? {
+    func point(ofViewportCell cell: GhosttyTerminalCell) -> CGPoint? {
         guard let size = cellSize else { return nil }
         return CGPoint(
             x: (CGFloat(cell.column) + 0.5) * size.width,

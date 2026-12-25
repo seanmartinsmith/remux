@@ -4,7 +4,7 @@ import XCTest
 /// Screens laid out as a coding agent lays out its answers, in a terminal of 49 columns.
 final class TerminalHeldCommandTests: XCTestCase {
     private func held(_ screen: String, row: Int, columns: Int = 49) -> String? {
-        TerminalHeldCommand.text(rows: screen.components(separatedBy: "\n"), heldRow: row, columns: columns)
+        TerminalHeldCommand.find(rows: screen.components(separatedBy: "\n"), heldRow: row, columns: columns)?.text
     }
 
     func testAWrappedCommandIsOneLineFromAnyOfItsRows() {
@@ -31,7 +31,7 @@ final class TerminalHeldCommandTests: XCTestCase {
         let rows = ["", "  git commit --only docs/a-long-name.md --message", "  shorter   ", ""]
             .map { $0.padding(toLength: 49, withPad: " ", startingAt: 0) }
         XCTAssertEqual(
-            TerminalHeldCommand.text(rows: rows, heldRow: 2, columns: 49),
+            TerminalHeldCommand.find(rows: rows, heldRow: 2, columns: 49)?.text,
             "git commit --only docs/a-long-name.md --message shorter"
         )
     }
@@ -155,5 +155,66 @@ final class TerminalHeldCommandTests: XCTestCase {
         XCTAssertEqual(held(screen, row: 4), "git status")
         XCTAssertNil(held(screen, row: 5), "its end is under the way back down")
         XCTAssertNil(held(screen, row: 6), "the row under the way back down can't be read whole")
+    }
+
+    func testItSaysWhereTheCommandStartsAndEnds() throws {
+        let rows = """
+
+          1. ! printf '%s\\n' "one long command that has
+             to wrap on a phone"
+
+          ! date
+          a line of prose
+        """.components(separatedBy: "\n")
+        let wrapped = try XCTUnwrap(TerminalHeldCommand.find(rows: rows, heldRow: 2, columns: 49))
+        XCTAssertEqual(wrapped.first, GhosttyTerminalCell(row: 1, column: 5))
+        XCTAssertEqual(wrapped.last, GhosttyTerminalCell(row: 2, column: 23))
+        XCTAssertTrue(wrapped.isPlainlyCommand)
+
+        let short = try XCTUnwrap(TerminalHeldCommand.find(rows: rows, heldRow: 4, columns: 49))
+        XCTAssertEqual(short.first, GhosttyTerminalCell(row: 4, column: 2))
+        XCTAssertEqual(short.last, GhosttyTerminalCell(row: 4, column: 7))
+        XCTAssertTrue(short.isPlainlyCommand)
+
+        XCTAssertEqual(TerminalHeldCommand.find(rows: rows, heldRow: 5, columns: 49)?.isPlainlyCommand, false)
+    }
+
+    func testAPartOfTheCommandIsOneLineToo() throws {
+        let rows = """
+
+          ! printf '%s\\n' "one long command that has to
+          wrap on a phone" | tee
+          /tmp/a-rather-long-name.txt
+
+          Something else.
+        """.components(separatedBy: "\n")
+        let command = try XCTUnwrap(TerminalHeldCommand.find(rows: rows, heldRow: 1, columns: 49))
+        XCTAssertEqual(
+            command.selected("command that has to      \n  wrap on a phone\" | tee\n  /tmp/a-rather"),
+            "command that has to wrap on a phone\" | tee /tmp/a-rather"
+        )
+        XCTAssertEqual(command.selected(rows[1 ... 3].joined(separator: "\n")), command.text)
+        XCTAssertEqual(command.selected("long command "), "long command")
+        XCTAssertNil(command.selected("  \n "))
+        XCTAssertEqual(
+            command.selected("/tmp/a-rather-long-name.txt\n\n  Something"),
+            "/tmp/a-rather-long-name.txt\n\n  Something",
+            "past the command it is what is selected"
+        )
+    }
+
+    func testASpaceGoesInOnlyBehindText() {
+        let rows = ["──────", "❯ testing swipe type", "──────"]
+        XCTAssertTrue(TerminalHeldCommand.needsSpace(rows: rows, cursor: GhosttyTerminalCell(row: 1, column: 20)))
+        XCTAssertFalse(
+            TerminalHeldCommand.needsSpace(rows: rows, cursor: GhosttyTerminalCell(row: 1, column: 21)),
+            "a space was typed, which the row leaves out at its end"
+        )
+        XCTAssertFalse(
+            TerminalHeldCommand.needsSpace(rows: rows, cursor: GhosttyTerminalCell(row: 1, column: 2)),
+            "an empty input line can show an example behind its cursor"
+        )
+        XCTAssertFalse(TerminalHeldCommand.needsSpace(rows: rows, cursor: GhosttyTerminalCell(row: 1, column: 0)))
+        XCTAssertFalse(TerminalHeldCommand.needsSpace(rows: rows, cursor: GhosttyTerminalCell(row: 9, column: 3)))
     }
 }

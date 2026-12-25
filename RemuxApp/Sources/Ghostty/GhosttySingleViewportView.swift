@@ -409,8 +409,10 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     var pasteIntoSurface: ((String, UUID) -> Void)?
     /// The surface of a hold that selected nothing, whose menu has nothing to copy.
     private var heldEmptySurfaceID: UUID?
-    /// The command under the last hold, for Put in Prompt in its menu.
-    private var heldCommand: String?
+    /// The command under the last hold.
+    private var heldCommand: TerminalHeldCommand? { didSet { promptText = heldCommand?.text } }
+    /// What Put in Prompt puts in: the held command, or what the reader has selected since.
+    private var promptText: String?
 
     /// Called on the main thread when what the keyboard slide works from changes: the input surface's renderer
     /// publishes different rows, the surface starts or stops showing its history, a pane moves, or another surface
@@ -1022,6 +1024,13 @@ private final class GhosttyCompositeViewportContainerView: UIView,
         }
 
         let command = command(at: point, in: control)
+        if let command, command.isPlainlyCommand, let all = select(command, on: surface, in: control) {
+            longPressOriginalPoint = nil
+            heldCommand = command
+            previewSelectionContext.selectionDidChange()
+            applySelectionOutcome(all, presentMenu: true)
+            return
+        }
         switch surface.selectLink(at: point) {
         case .match(let snapshot, let explicitTarget):
             longPressOriginalPoint = nil
@@ -1052,15 +1061,31 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     }
 
     /// Only for a full-screen program, which wraps its text at spaces; the terminal cuts a shell's long lines anywhere.
-    private func command(at point: CGPoint, in control: GhosttyKitControlSurface) -> String? {
+    private func command(at point: CGPoint, in control: GhosttyKitControlSurface) -> TerminalHeldCommand? {
         guard pasteIntoSurface != nil, control.interactionState().alternateScreen,
               let cell = control.viewportCell(at: point), let rows = control.readViewportRows()
         else { return nil }
-        return TerminalHeldCommand.text(
+        return TerminalHeldCommand.find(
             rows: rows,
             heldRow: Int(cell.row),
             columns: Int(control.viewportSize.columns)
         )
+    }
+
+    /// Selects the whole command, over all its rows; nil when that didn't work.
+    private func select(
+        _ command: TerminalHeldCommand,
+        on surface: GhosttyManagedSurface,
+        in control: GhosttyKitControlSurface
+    ) -> GhosttyLocalSelectionOutcome? {
+        guard let first = control.point(ofViewportCell: command.first),
+              let last = control.point(ofViewportCell: command.last),
+              case .snapshot(let word) = surface.selectWord(at: first), word.isActive,
+              case .snapshot(let all) = surface.setSelectionEndpoint(
+                  GHOSTTY_TERMINAL_SURFACE_SELECTION_ENDPOINT_END, at: last
+              ), all.isActive
+        else { return nil }
+        return .snapshot(all)
     }
 
     private func invalidateSelectionMenu() {
@@ -1149,7 +1174,7 @@ private final class GhosttyCompositeViewportContainerView: UIView,
 
     /// The menu where a hold selected nothing, as between two words or beside the text.
     private func presentEmptySpotMenu(for surfaceID: UUID, at point: CGPoint) {
-        guard canPasteFromClipboard || heldCommand != nil else { return }
+        guard canPasteFromClipboard || promptText != nil else { return }
         heldEmptySurfaceID = surfaceID
         selectionEditMenuInteraction.presentEditMenu(
             with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point)
@@ -1192,12 +1217,21 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     /// Puts the held command into the program's input as a paste, so nothing runs before Return. The text is the one
     /// that was under the finger, even if the program has drawn over it since.
     private var putInPromptAction: UIAction? {
-        heldCommand.map { command in
+        promptText.map { text in
             UIAction(title: "Put in Prompt", image: UIImage(systemName: "text.insert")) { [weak self] _ in
                 guard let self, let surfaceID = self.pasteSurfaceID else { return }
-                self.endSelection(pasting: command, into: surfaceID)
+                self.endSelection(pasting: self.inputNeedsSpace(on: surfaceID) ? " " + text : text, into: surfaceID)
             }
         }
+    }
+
+    /// Whether the program's input already holds text that a paste would run into.
+    private func inputNeedsSpace(on surfaceID: UUID) -> Bool {
+        guard let control = surfaceLookup.managedSurface(for: surfaceID)?.controlSurface,
+              let cursor = control.cursorGeometry().flatMap(control.viewportCell(of:)),
+              let rows = control.readViewportRows()
+        else { return false }
+        return TerminalHeldCommand.needsSpace(rows: rows, cursor: cursor)
     }
 
     private static func pasteCommand(in elements: [UIMenuElement]) -> UIMenuElement? {
@@ -1458,14 +1492,12 @@ private final class GhosttyCompositeViewportContainerView: UIView,
     @objc
     private func handleSelectionEndpointPan(_ recognizer: UIPanGestureRecognizer) {
         guard let handle = recognizer.view as? GhosttySelectionHandleView,
-              let (surface, _) = exactLocalSelectionSurface()
+              let (surface, control) = exactLocalSelectionSurface()
         else {
             cancelLocalSelectionInteraction()
             return
         }
         if recognizer.state == .began {
-            // The selection is the reader's own from here on.
-            heldCommand = nil
             invalidateSelectionMenu()
             previewSelectionContext.selectionDidChange()
             selectionEditMenuInteraction.dismissMenu()
@@ -1479,6 +1511,8 @@ private final class GhosttyCompositeViewportContainerView: UIView,
                 presentMenu: false
             )
         } else if recognizer.state == .ended || recognizer.state == .cancelled {
+            // The selection is the reader's own from here on.
+            promptText = heldCommand.flatMap { command in control.readSelection().flatMap(command.selected) }
             presentSelectionCopyMenu()
         }
     }
