@@ -16,10 +16,40 @@ final class GhosttyPendingAttachmentTests: XCTestCase {
         XCTAssertNil(attachments[0].payload)
     }
 
-    func testMediaSelectionIgnoresMovieType() {
-        let attachments = GhosttyPendingAttachment.mediaSelections(contentTypes: [[.movie]])
+    func testMediaSelectionBuildsVideoAttachment() {
+        let attachments = GhosttyPendingAttachment.mediaSelections(contentTypes: [[.quickTimeMovie]])
 
-        XCTAssertTrue(attachments.isEmpty)
+        XCTAssertEqual(attachments.map(\.kind), [.video])
+        XCTAssertEqual(attachments.map(\.title), ["Video"])
+        XCTAssertEqual(attachments.map(\.preparationState), [.preparing])
+    }
+
+    /// Every picked item has its attachment, in its place, or one item's file would go under another's name.
+    func testMediaSelectionNumbersOnlyPhotosAmongVideos() {
+        let picked: [[UTType]] = [[.mpeg4Movie], [.png], [.quickTimeMovie], [.livePhoto, .heic, .quickTimeMovie], [.item]]
+        let attachments = GhosttyPendingAttachment.mediaSelections(contentTypes: picked)
+
+        XCTAssertEqual(attachments.map(\.kind), [.video, .photo, .video, .photo, .media])
+        XCTAssertEqual(attachments.map(\.title), ["Video", "Photo 1", "Video", "Photo 2", "Media"])
+
+        let withOnePhoto = GhosttyPendingAttachment.mediaSelections(contentTypes: [[.mpeg4Movie], [.png]])
+        XCTAssertEqual(withOnePhoto.map(\.title), ["Video", "Photo"])
+
+        let joiningAPhoto = GhosttyPendingAttachment.mediaSelections(
+            contentTypes: [[.mpeg4Movie], [.png]],
+            photosAlreadyNamed: 1
+        )
+        XCTAssertEqual(joiningAPhoto.map(\.title), ["Video", "Photo 2"])
+    }
+
+    func testVideoIsSentUnderItsFilesName() {
+        let url = URL(fileURLWithPath: "/tmp/staged/ScreenRecording 1.MP4")
+        let attachment = GhosttyPendingAttachment.video(fileURL: url)
+
+        XCTAssertEqual(attachment.title, "ScreenRecording 1.MP4")
+        XCTAssertEqual(attachment.systemName, "video")
+        XCTAssertFalse(attachment.supportsImageMarkup)
+        XCTAssertEqual(attachment.transferSource?.payload, .file(url, filename: "ScreenRecording 1.MP4"))
     }
 
     func testMediaSelectionNumbersMultipleItems() {

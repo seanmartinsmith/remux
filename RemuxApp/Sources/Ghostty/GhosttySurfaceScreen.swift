@@ -738,7 +738,9 @@ struct GhosttySurfaceScreen<Model: GhosttyTerminalScreenModeling>: View {
                 selection: $attachmentPhotoSelections,
                 maxSelectionCount: Self.maxAttachmentPhotoSelectionCount,
                 selectionBehavior: .ordered,
-                matching: .images
+                matching: .any(of: [.images, .videos]),
+                // As it is stored: a long recording is not turned into another format first.
+                preferredItemEncoding: .current
             )
             .fileImporter(
                 isPresented: $isAttachmentFileImporterPresented,

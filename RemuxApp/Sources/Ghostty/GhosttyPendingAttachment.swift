@@ -230,22 +230,21 @@ struct GhosttyPendingAttachment: Identifiable, Equatable, Sendable {
         return filename.isEmpty ? nil : filename
     }
 
-    /// `photosAlreadyNamed` is how many photos the draft has named so far, so photos added in separate picks, or after
-    /// one was removed, still get different names.
+    /// One for each item picked in Photos, in the same order. Photos are numbered among themselves; a video is known by
+    /// its file's name once it is prepared. `photosAlreadyNamed` is how many photos the draft has named so far, so photos
+    /// added in separate picks, or after one was removed, still get different names.
     static func mediaSelections(
         contentTypes: [[UTType]],
         photosAlreadyNamed: Int = 0
     ) -> [GhosttyPendingAttachment] {
-        guard !contentTypes.isEmpty else { return [] }
-
-        let shouldNumber = photosAlreadyNamed + contentTypes.count > 1
-        return contentTypes.enumerated().compactMap { index, contentTypes in
-            let kind = mediaKind(contentTypes)
-            guard kind == .photo else { return nil }
-
+        let kinds = contentTypes.map(mediaKind)
+        let shouldNumber = photosAlreadyNamed + kinds.count { $0 == .photo } > 1
+        var photosNamed = photosAlreadyNamed
+        return kinds.map { kind in
+            if kind == .photo { photosNamed += 1 }
             return GhosttyPendingAttachment(
                 kind: kind,
-                title: mediaTitle(kind, number: shouldNumber ? photosAlreadyNamed + index + 1 : nil),
+                title: mediaTitle(kind, number: kind == .photo && shouldNumber ? photosNamed : nil),
                 detail: "Preparing…",
                 preparationState: .preparing
             )
@@ -316,6 +315,16 @@ struct GhosttyPendingAttachment: Identifiable, Equatable, Sendable {
             detail: "Image",
             payload: .file(fileURL),
             previewPayload: .imageData(previewData)
+        )
+    }
+
+    /// A video picked in Photos once prepared, known by the name of the file that is sent.
+    static func video(fileURL: URL) -> GhosttyPendingAttachment {
+        GhosttyPendingAttachment(
+            kind: .video,
+            title: fileURL.lastPathComponent,
+            detail: "Video",
+            payload: .file(fileURL)
         )
     }
 

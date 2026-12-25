@@ -18,6 +18,18 @@ private struct GhosttyPhotoPickerTransfer: Transferable, Sendable {
     }
 }
 
+private struct GhosttyVideoPickerTransfer: Transferable, Sendable {
+    let stagedURL: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { receivedFile in
+            GhosttyVideoPickerTransfer(
+                stagedURL: try await GhosttyAttachmentStagingStore.stageFileURL(receivedFile.file)
+            )
+        }
+    }
+}
+
 @MainActor
 struct GhosttyComposerSubmissionDestination {
     let workspaceID: UUID
@@ -56,6 +68,7 @@ final class GhosttyComposerModel: ObservableObject {
 
     private enum AttachmentPreparationSource {
         case photo(PhotosPickerItem)
+        case video(PhotosPickerItem)
         case capturedPhoto(UIImage)
         case pictureFile(GhosttySecurityScopedAttachmentFile)
         case pastedFile(URL)
@@ -193,7 +206,7 @@ final class GhosttyComposerModel: ObservableObject {
 
         prepareTransfer(transferService)
         for (item, attachment) in zip(items, pendingAttachments) {
-            beginAttachmentPreparation(attachment.id, from: .photo(item))
+            beginAttachmentPreparation(attachment.id, from: attachment.kind == .video ? .video(item) : .photo(item))
         }
         return true
     }
@@ -220,7 +233,7 @@ final class GhosttyComposerModel: ObservableObject {
         )
         guard !pendingAttachments.isEmpty else { return [] }
 
-        photosNamed += pendingAttachments.count
+        photosNamed += pendingAttachments.count { $0.kind == .photo }
         attachments = attachments.map { $0.numberedAsFirstPhoto() } + pendingAttachments
         statusMessage = nil
         return pendingAttachments
@@ -488,6 +501,15 @@ final class GhosttyComposerModel: ObservableObject {
                         throw error
                     }
                 }
+            case .video(let item):
+                guard let stagedURL = try? await item.loadTransferable(type: GhosttyVideoPickerTransfer.self)?
+                    .stagedURL else {
+                    failAttachmentPreparation(attachmentID, attemptID: attemptID)
+                    return
+                }
+                let video = GhosttyPendingAttachment.video(fileURL: stagedURL)
+                // Known from now on by the name it is sent under.
+                applyPreparedAttachment(video, to: attachmentID, attemptID: attemptID, title: video.title)
             case .capturedPhoto(let image):
                 // The camera's JPEG is already made the way a picture is sent.
                 await preparePhotoAttachment(attachmentID: attachmentID, attemptID: attemptID) {
