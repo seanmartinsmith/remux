@@ -11,6 +11,9 @@ import UIKit
 /// overlap in all but the rows that came in, so laid one after another they are the text the jumps passed over, and
 /// this view shows the part of it `GhosttyStepScroll` says the finger is at. Once the text rests where the program has
 /// it, the terminal's own picture shows the same, and the view goes away.
+///
+/// A program may lay something over the ends of its text once that is scrolled: Claude Code lays the last prompt over the
+/// first row and a button over the middle of the last one. That stands still here while the text goes by under it.
 @MainActor
 final class GhosttyStepScrollView: UIView {
     /// The rows a program is taken to move for a wheel report.
@@ -31,7 +34,23 @@ final class GhosttyStepScrollView: UIView {
         let rows: [UInt64]
         /// Where the program had its text in this picture (`GhosttyStepScroll.arrived`).
         var place: Int
-        let layer: CALayer
+        /// The rows at the ends of the text that have something else over them.
+        var covers: [Int: Cover] = [:]
+        /// All the rows that scroll, under every picture's text: what is beside a cover, for as long as no other picture
+        /// has that text.
+        let whole = CALayer()
+        /// The rows that are text and nothing else.
+        let text = CALayer()
+    }
+
+    /// What a program laid over a row of its text.
+    private struct Cover: Equatable {
+        /// The pixels across that it covers.
+        let columns: Range<Int>
+        /// Its background, nil when that is the text's own.
+        let color: UInt32?
+        /// Whether another picture showed the text that is under it.
+        var isProven = true
     }
 
     /// Sends the wheel reports that `move` and `land` had to leave for later, so the program doesn't take them for a
@@ -40,8 +59,13 @@ final class GhosttyStepScrollView: UIView {
 
     private var scroll = GhosttyStepScroll(rowsPerReport: rowsPerReport)
     private var pictures: [Picture] = []
-    /// The rows that scroll, once a jump has shown them.
+    /// The rows that scroll, covered ones included, once a jump has shown them.
     private var region: Range<Int>?
+    /// What was last found over each row, to know it again in a picture no other one can be held against.
+    private var knownCovers: [Int: Cover] = [:]
+    private let wholes = CALayer()
+    private let texts = CALayer()
+    private let covers = CALayer()
     private var rendererLayer: CALayer?
     private var observation: NSKeyValueObservation?
     private var displayLink: CADisplayLink?
@@ -67,6 +91,11 @@ final class GhosttyStepScrollView: UIView {
         isUserInteractionEnabled = false
         clipsToBounds = true
         isHidden = true
+        for part in [wholes, texts, covers] {
+            // A layer that isn't a view's own fades what is taken out of it.
+            part.actions = ["sublayers": NSNull()]
+            layer.addSublayer(part)
+        }
     }
 
     @available(*, unavailable)
@@ -161,7 +190,6 @@ final class GhosttyStepScrollView: UIView {
         displayLink = nil
         rendererLayer = nil
         dropPictures()
-        region = nil
         isHidden = true
         scroll.restart()
         (late, lastWanted, lastAvailable, lastShown) = (0, 0, 0, 0)
@@ -193,9 +221,10 @@ final class GhosttyStepScrollView: UIView {
             blank: GhosttyTerminalRowHashes.blank(in: rows)
         )
         if let shift, continuesRegion(shift) {
-            region = region.map { scrollingRows($0, after: shift) } ?? shift.region
             scroll.arrive(shift.rows, at: CACurrentMediaTime())
             add(copy, rows, at: scroll.arrived)
+            region = scrollingRows(after: shift, from: last)
+            findCovers()
             doubtedSince = nil
         } else if isAnotherText(rows, than: last.rows) {
             // When pictures come quickly the terminal may be drawing the next one over this one while it is copied. Such
@@ -209,8 +238,9 @@ final class GhosttyStepScrollView: UIView {
             restart(with: copy, rows)
         } else {
             doubtedSince = nil
-            pictures.removeLast().layer.removeFromSuperlayer()
+            remove(at: pictures.count - 1)
             add(copy, rows, at: last.place)
+            findCovers()
         }
         show()
         GhosttyRuntimeTrace.perf(
@@ -224,14 +254,84 @@ final class GhosttyStepScrollView: UIView {
         return shift.region.clamped(to: region).count * 2 > region.count
     }
 
-    /// The rows that scroll, after one more move. A row at the edge that didn't go along isn't text: once its text leaves
-    /// its end, Claude Code lays the last prompt over the top row and a button over the bottom one. Slid along with the
-    /// text they would show up in the middle of it. A move that left out more than that had rows change on their own.
-    private func scrollingRows(_ region: Range<Int>, after shift: GhosttyRowShift) -> Range<Int> {
-        let moved = shift.region
-        let top = moved.lowerBound - region.lowerBound <= Self.overlaidRows ? moved.lowerBound : region.lowerBound
-        let bottom = region.upperBound - moved.upperBound <= Self.overlaidRows ? moved.upperBound : region.upperBound
+    /// The rows that scroll, after one more move from `last` to the newest picture. A row beside the moved ones that is
+    /// covered in part is text too: what isn't covered goes along.
+    private func scrollingRows(after shift: GhosttyRowShift, from last: Picture) -> Range<Int> {
+        let newest = pictures[pictures.count - 1]
+        let width = IOSurfaceGetWidth(newest.surface)
+        func isCoveredInPart(_ row: Int) -> Bool {
+            guard newest.rows.indices.contains(row), newest.rows[row] != last.rows[row] else { return false }
+            let covers = [cover(on: row, of: newest, by: last), cover(on: row, of: last, by: newest)]
+            return covers.contains { $0.map { $0.color != nil && $0.columns.count * 8 < width * 7 } ?? false }
+        }
+        // Blank rows under the text match blank lines in it, but stay where they are. So may a prompt over its first row.
+        let moved = shift.region.filter { newest.rows[$0] != last.rows[$0] }
+        var (top, bottom) = (moved.first ?? shift.region.lowerBound, moved.last.map { $0 + 1 } ?? shift.region.upperBound)
+        if let region { (top, bottom) = (min(top, region.lowerBound), max(bottom, region.upperBound)) }
+        // Blank lines may lie between the last row that changed and the covered one.
+        top = (min(top, shift.region.lowerBound) - 1 ..< top).first(where: isCoveredInPart) ?? top
+        bottom = (bottom ..< max(bottom, shift.region.upperBound) + 1).last(where: isCoveredInPart).map { $0 + 1 } ?? bottom
         return top ..< bottom
+    }
+
+    /// Tells the rows at the ends of the text that a program laid something over: another picture shows the same place of
+    /// the text further in, and has something else there. At the end where the newest text comes in no picture does, and
+    /// what was found there before is looked for.
+    private func findCovers() {
+        guard let region else { return }
+        for index in pictures.indices {
+            let picture = pictures[index]
+            var found: [Int: Cover] = [:]
+            for isTop in [true, false] {
+                let further = pictures.filter { isTop ? $0.place > picture.place : $0.place < picture.place }
+                let other = further.min { abs($0.place - picture.place) < abs($1.place - picture.place) }
+                for depth in 0 ..< min(Self.overlaidRows, region.count) {
+                    let row = isTop ? region.lowerBound + depth : region.upperBound - 1 - depth
+                    if let cover = picture.covers[row], cover.isProven {
+                        found[row] = cover
+                    } else if let other, hasText(of: row, in: picture, other) {
+                        guard let cover = cover(on: row, of: picture, by: other) else { continue }
+                        (found[row], knownCovers[row]) = (cover, cover)
+                    } else if let known = knownCovers[row], shows(known, on: row, of: picture) {
+                        found[row] = known
+                        found[row]?.isProven = false
+                    }
+                }
+            }
+            pictures[index].covers = found
+        }
+        showCovers()
+    }
+
+    /// Whether `other` shows the text of a row of `picture`, away from the end where something may be over it there.
+    private func hasText(of row: Int, in picture: Picture, _ other: Picture) -> Bool {
+        guard let region else { return false }
+        let way = other.place - picture.place
+        let end = way > 0 ? region.upperBound - Self.overlaidRows : region.lowerBound + Self.overlaidRows - 1
+        return way > 0 ? row + way < end : row + way > end
+    }
+
+    /// What is over a row of `picture`, told from the same text in `other`; nil when nothing is.
+    private func cover(on row: Int, of picture: Picture, by other: Picture) -> Cover? {
+        let there = row + other.place - picture.place
+        guard other.rows.indices.contains(there), picture.rows[row] != other.rows[there],
+              let columns = GhosttyTerminalRowHashes.difference(
+                  of: row, in: picture.surface, and: there, in: other.surface, cellPixels: cellPixels
+              )
+        else { return nil }
+        let color = background(at: columns.lowerBound, on: row, of: picture)
+        return Cover(columns: columns, color: color == background(at: columns.lowerBound, on: there, of: other) ? nil : color)
+    }
+
+    private func shows(_ cover: Cover, on row: Int, of picture: Picture) -> Bool {
+        guard let color = cover.color else { return false }
+        return background(at: cover.columns.lowerBound, on: row, of: picture) == color
+            && background(at: cover.columns.upperBound - 1, on: row, of: picture) == color
+    }
+
+    /// Letters leave the first line of pixels of their row free.
+    private func background(at column: Int, on row: Int, of picture: Picture) -> UInt32 {
+        GhosttyTerminalRowHashes.pixel(column, line: row * cellPixels, of: picture.surface)
     }
 
     /// Whether most of the rows that scroll hold something else now: new output, or another screen.
@@ -242,7 +342,6 @@ final class GhosttyStepScrollView: UIView {
 
     private func restart(with surface: IOSurfaceRef, _ rows: [UInt64]) {
         dropPictures()
-        region = nil
         isHidden = true
         let isLanding = scroll.landing != nil
         scroll.restart()
@@ -253,19 +352,32 @@ final class GhosttyStepScrollView: UIView {
     }
 
     private func dropPictures() {
-        for picture in pictures { picture.layer.removeFromSuperlayer() }
-        pictures = []
+        while !pictures.isEmpty { remove(at: pictures.count - 1) }
+        (region, knownCovers, covers.sublayers) = (nil, [:], nil)
+    }
+
+    private func remove(at index: Int) {
+        let picture = pictures.remove(at: index)
+        for part in [picture.whole, picture.text] { part.removeFromSuperlayer() }
     }
 
     private func add(_ surface: IOSurfaceRef, _ rows: [UInt64], at place: Int) {
-        let picture = CALayer()
-        picture.contents = surface
-        picture.contentsScale = displayScale
-        picture.contentsGravity = .resize
-        picture.isOpaque = true
-        withoutAnimation { layer.addSublayer(picture) }
-        pictures.append(Picture(surface: surface, rows: rows, place: place, layer: picture))
-        if pictures.count > Self.keptPictures { pictures.remove(at: spare()).layer.removeFromSuperlayer() }
+        let picture = Picture(surface: surface, rows: rows, place: place)
+        withoutAnimation {
+            wholes.addSublayer(show(surface, in: picture.whole))
+            texts.addSublayer(show(surface, in: picture.text))
+        }
+        pictures.append(picture)
+        if pictures.count > Self.keptPictures { remove(at: spare()) }
+    }
+
+    @discardableResult
+    private func show(_ surface: IOSurfaceRef, in layer: CALayer) -> CALayer {
+        layer.contents = surface
+        layer.contentsScale = displayScale
+        layer.contentsGravity = .resize
+        layer.isOpaque = true
+        return layer
     }
 
     /// The picture the text shown needs least. What it has left behind goes first, but for the nearest, which still has
@@ -323,9 +435,8 @@ final class GhosttyStepScrollView: UIView {
 
         let places = pictures.map(\.place)
         let wanted = scroll.position(at: now)
-        let available = scroll.isPastEnd
-            ? wanted
-            : min(max(wanted, Double(places.min() ?? 0)), Double(places.max() ?? 0))
+        let here = Double(places.min() ?? 0) ... Double(places.max() ?? 0)
+        let available = scroll.isPastEnd ? wanted : min(max(wanted, here.lowerBound), here.upperBound)
         // A jump that came late lets the text go further at once than the finger went: that is made up over a moment.
         late *= exp(-elapsed / (isCoasting ? Self.coastCatchUpTime : Self.catchUpTime))
         let gained = available - lastAvailable
@@ -333,6 +444,8 @@ final class GhosttyStepScrollView: UIView {
         if gained * ahead > 0 { late += abs(ahead) < abs(gained) ? ahead : gained }
         lastWanted = wanted
         lastAvailable = available
+        // A finger that turns round while the text is behind mustn't take it past the text that is here.
+        if !scroll.isPastEnd { late = min(max(late, available - here.upperBound), available - here.lowerBound) }
         let shown = available - late
         lastShown = shown
         let isAtEnd = abs(shown - Double(scroll.arrived)) < 1
@@ -345,13 +458,6 @@ final class GhosttyStepScrollView: UIView {
         guard let newest = pictures.last else { return }
         let region = region ?? 0 ..< newest.rows.count
         let cell = CGFloat(cellPixels) / displayScale
-        let pixelHeight = CGFloat(IOSurfaceGetHeight(newest.surface))
-        let part = CGRect(
-            x: 0,
-            y: CGFloat(region.lowerBound * cellPixels) / pixelHeight,
-            width: 1,
-            height: CGFloat(region.count * cellPixels) / pixelHeight
-        )
         withoutAnimation {
             self.frame = CGRect(
                 x: 0,
@@ -359,21 +465,51 @@ final class GhosttyStepScrollView: UIView {
                 width: CGFloat(IOSurfaceGetWidth(newest.surface)) / displayScale,
                 height: CGFloat(region.count) * cell
             )
+            for part in [wholes, texts, covers] { part.position.y = -self.frame.minY }
             for picture in pictures {
-                picture.layer.contentsRect = part
-                let offset = (shown - Double(picture.place)) * Double(cellPixels)
-                picture.layer.frame = CGRect(
-                    x: 0,
-                    y: CGFloat(offset.rounded()) / displayScale,
-                    width: bounds.width,
-                    height: bounds.height
-                )
+                let offset = CGFloat(((shown - Double(picture.place)) * Double(cellPixels)).rounded()) / displayScale
+                place(picture.whole, on: region, of: picture.surface, offset: offset)
+                place(picture.text, on: text(in: region, of: picture), of: picture.surface, offset: offset)
             }
             isHidden = false
         }
         GhosttyRuntimeTrace.perf(
             "stepscroll.show at=\(String(format: "%.3f", shown)) wanted=\(String(format: "%.3f", wanted)) arrived=\(scroll.arrived)"
         )
+    }
+
+    /// The rows between those a program laid something over.
+    private func text(in region: Range<Int>, of picture: Picture) -> Range<Int> {
+        let ends = region.lowerBound + min(Self.overlaidRows, region.count / 2)
+        let top = picture.covers.keys.filter { $0 < ends }.max().map { $0 + 1 } ?? region.lowerBound
+        let bottom = picture.covers.keys.filter { $0 >= ends }.min() ?? region.upperBound
+        return top ..< max(top, bottom)
+    }
+
+    /// Lays `rows` of a picture where they are in the terminal, moved down by `offset`.
+    private func place(
+        _ layer: CALayer, on rows: Range<Int>, _ columns: Range<Int>? = nil, of surface: IOSurfaceRef, offset: CGFloat = 0
+    ) {
+        let size = CGSize(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface))
+        let columns = columns ?? 0 ..< Int(size.width)
+        let pixels = CGRect(
+            x: columns.lowerBound, y: rows.lowerBound * cellPixels, width: columns.count, height: rows.count * cellPixels
+        )
+        layer.contentsRect = pixels.applying(CGAffineTransform(scaleX: 1 / size.width, y: 1 / size.height))
+        layer.frame = pixels.applying(CGAffineTransform(scaleX: 1 / displayScale, y: 1 / displayScale))
+            .offsetBy(dx: 0, dy: offset)
+    }
+
+    /// Lays what the program has over its text now where it has it.
+    private func showCovers() {
+        guard let newest = pictures.last else { return }
+        withoutAnimation {
+            covers.sublayers = newest.covers.map { row, cover in
+                let layer = show(newest.surface, in: CALayer())
+                place(layer, on: row ..< row + 1, cover.columns, of: newest.surface)
+                return layer
+            }
+        }
     }
 
     private func withoutAnimation(_ body: () -> Void) {
@@ -432,6 +568,36 @@ enum GhosttyTerminalRowHashes {
             }
             return hash
         }
+    }
+
+    /// The pixels across, from the first to the last, in which two rows of pictures of one size differ.
+    static func difference(
+        of row: Int, in surface: IOSurfaceRef, and other: Int, in otherSurface: IOSurfaceRef, cellPixels: Int
+    ) -> Range<Int>? {
+        guard IOSurfaceLock(surface, .readOnly, nil) == 0 else { return nil }
+        defer { IOSurfaceUnlock(surface, .readOnly, nil) }
+        guard IOSurfaceLock(otherSurface, .readOnly, nil) == 0 else { return nil }
+        defer { IOSurfaceUnlock(otherSurface, .readOnly, nil) }
+        let width = IOSurfaceGetWidth(surface)
+        var (first, end) = (width, 0)
+        for line in 0 ..< cellPixels {
+            let mine = pixels(ofLine: row * cellPixels + line, in: surface)
+            let others = pixels(ofLine: other * cellPixels + line, in: otherSurface)
+            if let left = (0 ..< first).first(where: { mine[$0] != others[$0] }) { first = left }
+            if let right = (end ..< width).last(where: { mine[$0] != others[$0] }) { end = right + 1 }
+        }
+        return first < end ? first ..< end : nil
+    }
+
+    static func pixel(_ column: Int, line: Int, of surface: IOSurfaceRef) -> UInt32 {
+        guard IOSurfaceLock(surface, .readOnly, nil) == 0 else { return 0 }
+        defer { IOSurfaceUnlock(surface, .readOnly, nil) }
+        return pixels(ofLine: line, in: surface)[column]
+    }
+
+    private static func pixels(ofLine line: Int, in surface: IOSurfaceRef) -> UnsafePointer<UInt32> {
+        (UnsafeRawPointer(IOSurfaceGetBaseAddress(surface)) + line * IOSurfaceGetBytesPerRow(surface))
+            .assumingMemoryBound(to: UInt32.self)
     }
 
     /// The hash of an empty row, taken as the one most rows share; nil when no two rows are alike.

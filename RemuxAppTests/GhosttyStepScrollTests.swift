@@ -579,9 +579,8 @@ final class GhosttyStepScrollViewTests: XCTestCase {
 
     /// A terminal's picture: rows of text from line `top`, each its own color, over an input line. With `overlaid`, a
     /// prompt covers the first of them and a button a part of the last.
-    private func picture(top: Int, height: Int = 20, overlaid: Bool = false) throws -> IOSurface {
-        var rows = (0 ..< height).map { UInt32(1_000 + top + $0) } + [0, 9_000]
-        if overlaid { (rows[0], rows[height - 1]) = (9_100, rows[height - 1] + 100_000) }
+    private func picture(top: Int, height: Int = 20, overlaid: Bool = false, hasBlanks: Bool = false) throws -> IOSurface {
+        let rows = (0 ..< height).map { Self.text(top + $0, hasBlanks) } + [0, 9_000]
         let surface = try XCTUnwrap(IOSurface(properties: [
             .width: 16,
             .height: rows.count * Self.cell,
@@ -592,9 +591,73 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         defer { surface.unlock(options: [], seed: nil) }
         for y in 0 ..< rows.count * Self.cell {
             let line = (surface.baseAddress + y * surface.bytesPerRow).assumingMemoryBound(to: UInt32.self)
-            for x in 0 ..< 16 { line[x] = rows[y / Self.cell] }
+            for x in 0 ..< 16 { line[x] = overlaid ? Self.overlay(x, y / Self.cell, height) ?? rows[y / Self.cell] : rows[y / Self.cell] }
         }
         return surface
+    }
+
+    /// The color of a line of text; with `hasBlanks` some are as blank as the row under the text.
+    private static func text(_ line: Int, _ hasBlanks: Bool) -> UInt32 {
+        hasBlanks && [0, 3].contains(line % 7) ? 0 : UInt32(1_000 + line)
+    }
+
+    private static func overlay(_ x: Int, _ row: Int, _ height: Int) -> UInt32? {
+        row == 0 ? 9_100 : row == height - 1 && (5 ..< 11).contains(x) ? 9_200 : nil
+    }
+
+    /// The pictures laid over each other, each with all the rows that scroll, the newest last.
+    private func pictureFrames(of view: GhosttyStepScrollView) -> [CGRect] {
+        frames(in: view).prefix { $0.group == 0 }.map(\.frame)
+    }
+
+    /// The layers of a view from the lowest on, where they are in it, with the number of the group they belong to.
+    private func frames(in view: GhosttyStepScrollView) -> [(group: Int, layer: CALayer, frame: CGRect)] {
+        (view.layer.sublayers ?? []).enumerated().flatMap { group, part in
+            (part.sublayers ?? []).map { (group, $0, $0.frame.offsetBy(dx: 0, dy: part.position.y)) }
+        }
+    }
+
+    /// The color on the screen at a pixel of the terminal: that of the last layer there, or of the terminal's own picture.
+    private func color(_ x: Int, _ y: Int, by view: GhosttyStepScrollView, over terminal: IOSurface) -> UInt32 {
+        var shown = (terminal, CGPoint(x: x, y: y))
+        let point = CGPoint(x: CGFloat(x) - view.frame.minX + 0.5, y: CGFloat(y) - view.frame.minY + 0.5)
+        if !view.isHidden, view.bounds.contains(point) {
+            for (_, layer, frame) in frames(in: view) where frame.contains(point) {
+                guard let contents = layer.contents else { continue }
+                let surface = contents as! IOSurface
+                let part = layer.contentsRect
+                shown = (surface, CGPoint(
+                    x: (part.minX + (point.x - frame.minX) / frame.width * part.width) * CGFloat(surface.width),
+                    y: (part.minY + (point.y - frame.minY) / frame.height * part.height) * CGFloat(surface.height)
+                ))
+            }
+        }
+        return (shown.0.baseAddress + Int(shown.1.y) * shown.0.bytesPerRow)
+            .assumingMemoryBound(to: UInt32.self)[Int(shown.1.x)]
+    }
+
+    /// Checks the whole screen: the text where the newest picture's place says it is, and what the program laid over it
+    /// where the program has it, once.
+    private func assertOneText(
+        _ view: GhosttyStepScrollView, over terminal: IOSurface, top: Int, height: Int = 20, overlaid: Bool,
+        isPromptKnown: Bool = true, hasBlanks: Bool = false, _ name: String,
+        line: UInt = #line
+    ) throws {
+        let offset = try Int(XCTUnwrap(pictureFrames(of: view).last).minY)
+        for part in view.layer.sublayers ?? [] {
+            // The fade itself only shows on a screen.
+            XCTAssertNotNil(part.actions?["sublayers"], "\(name): a picture that was let go of fades over the others", line: line)
+        }
+        for y in 0 ..< height * Self.cell {
+            for x in [0, 7, 15] {
+                let text = Self.text(top + Int((Double(y - offset) / Double(Self.cell)).rounded(.down)), hasBlanks)
+                let isCovered = overlaid && (isPromptKnown || y >= Self.cell)
+                let expected = isCovered ? Self.overlay(x, y / Self.cell, height) ?? text : text
+                let shown = color(x, y, by: view, over: terminal)
+                guard shown != expected else { continue }
+                return XCTFail("\(name): \(shown) at \(x), \(y), not \(expected); the text is \(offset) down", line: line)
+            }
+        }
     }
 
     private func grabbed(_ layer: CALayer) -> GhosttyStepScrollView {
@@ -678,8 +741,8 @@ final class GhosttyStepScrollViewTests: XCTestCase {
     /// Where the text on the screen is, in rows from where it was on the picture of line 50; positive for older.
     private func shown(by view: GhosttyStepScrollView, on picture: Int) throws -> Double {
         XCTAssertFalse(view.isHidden, "the terminal's own picture shows")
-        let newest = try XCTUnwrap(view.layer.sublayers?.last)
-        return Double(50 - picture) + Double(newest.frame.minY) / Double(Self.cell)
+        let newest = try XCTUnwrap(pictureFrames(of: view).last)
+        return Double(50 - picture) + Double(newest.minY) / Double(Self.cell)
     }
 
     /// Four swipes of a screen recording, each shorter than the way to the program and back. The finger is gone, and its
@@ -757,25 +820,97 @@ final class GhosttyStepScrollViewTests: XCTestCase {
             layer.contents = try picture(top: top, height: 28)
             XCTAssertLessThan(try abs(shown(by: view, on: top) - 20), 6, "the picture of line \(top)")
             var covered: CGFloat = 0
-            for frame in (view.layer.sublayers ?? []).map(\.frame).sorted(by: { $0.minY < $1.minY })
+            for frame in pictureFrames(of: view).sorted(by: { $0.minY < $1.minY })
                 where frame.minY <= covered { covered = max(covered, frame.maxY) }
             XCTAssertGreaterThanOrEqual(covered, view.bounds.height, "a gap at the picture of line \(top)")
         }
         view.cancel()
     }
 
-    /// Claude Code covers the first and the last row of its text once it is scrolled away from its end. A scroll that starts
-    /// there took them for text, and they showed in the middle of it.
-    func testRowsLaidOverTheTextAfterItsFirstJumpDontSlide() throws {
+    /// Claude Code covers its first row and a part of its last one once its text is scrolled away from its end, one picture
+    /// after the text's first move, and uncovers them on the way back. They showed twice, in the middle of the text.
+    func testWhatAProgramLaysOverItsTextStandsStillWhileTheTextGoesByUnderIt() throws {
         let layer = CALayer()
         layer.contents = try picture(top: 50)
         let view = grabbed(layer)
-        _ = view.move(by: 0.5, left: 30)
-        layer.contents = try picture(top: 46, overlaid: true)
-        layer.contents = try picture(top: 44, overlaid: true)
-        XCTAssertEqual(view.frame, CGRect(x: 0, y: 10, width: 16, height: 180))
-        layer.contents = try picture(top: 40, overlaid: true)
-        XCTAssertEqual(view.frame, CGRect(x: 0, y: 10, width: 16, height: 180))
+        let there: [(top: Int, overlaid: Bool, finger: Double)] = [
+            (46, false, 2.5), (44, true, 1), (40, true, 3.3), (38, true, 2),
+        ]
+        let back: [(top: Int, overlaid: Bool, finger: Double)] = [
+            (42, true, -1.5), (44, true, -2), (48, true, -2.5), (50, true, -1), (50, false, -0.4),
+        ]
+        for (step, picture) in (there + back).enumerated() {
+            _ = view.move(by: picture.finger)
+            let terminal = try self.picture(top: picture.top, overlaid: picture.overlaid)
+            layer.contents = terminal
+            for _ in 0 ..< 3 {
+                // At the end where new text comes in, the first cover can't be told from text before the next picture.
+                try assertOneText(
+                    view, over: terminal, top: picture.top, overlaid: picture.overlaid, isPromptKnown: step != 1, "picture \(step)"
+                )
+                _ = view.move(by: picture.finger > 0 ? 0.3 : -0.3)
+            }
+        }
+        view.cancel()
+    }
+
+    /// The same for a scroll that starts away from the end, where the program covers the rows from the first picture on.
+    func testACoverThatIsThereFromTheStartStandsStill() throws {
+        for way in [1, -1] {
+            let layer = CALayer()
+            layer.contents = try picture(top: 50, overlaid: true)
+            let view = grabbed(layer)
+            for step in 1 ... 4 {
+                _ = view.move(by: Double(way) * 4.7)
+                let terminal = try picture(top: 50 - 6 * way * step, overlaid: true)
+                layer.contents = terminal
+                try assertOneText(view, over: terminal, top: 50 - 6 * way * step, overlaid: true, "way \(way), picture \(step)")
+            }
+            view.cancel()
+        }
+    }
+
+    /// Lines of the text are as blank as the row under it, which was taken for one of them. The button is a row further up
+    /// then, and showed in the middle of the text wherever a blank line came by.
+    func testBlankLinesDontTakeTheRowUnderTheTextAlong() throws {
+        for start in 50 ..< 57 {
+            for jumps in [[13, 4, 1, 6, -13, -4], [4, 2, 4, 2, -6, -4], [6, 6, 6, -4, -2, -6]] {
+                let layer = CALayer()
+                var top = start
+                layer.contents = try picture(top: top, height: 30, overlaid: true, hasBlanks: true)
+                let view = grabbed(layer)
+                for jump in jumps {
+                    _ = view.move(by: Double(jump) * 0.7)
+                    top -= jump
+                    let terminal = try picture(top: top, height: 30, overlaid: true, hasBlanks: true)
+                    layer.contents = terminal
+                    let name = "from \(start), \(jumps), at \(top)"
+                    XCTAssertLessThanOrEqual(view.frame.maxY, 300, name)
+                    try assertOneText(view, over: terminal, top: top, height: 30, overlaid: true, hasBlanks: true, name)
+                }
+                view.cancel()
+            }
+        }
+    }
+
+    /// A status line right under the text isn't text that something covers, however it changes with a scroll.
+    func testAStatusLineUnderTheTextDoesntScroll() throws {
+        let layer = CALayer()
+        func withStatus(top: Int) throws -> IOSurface {
+            let picture = try picture(top: top)
+            for y in 20 * Self.cell ..< 21 * Self.cell {
+                let line = (picture.baseAddress + y * picture.bytesPerRow).assumingMemoryBound(to: UInt32.self)
+                for x in 0 ..< 16 { line[x] = UInt32(8_000 + top) }
+            }
+            return picture
+        }
+        layer.contents = try withStatus(top: 50)
+        let view = grabbed(layer)
+        for top in [44, 38, 32] {
+            _ = view.move(by: 5)
+            layer.contents = try withStatus(top: top)
+            XCTAssertEqual(view.frame, CGRect(x: 0, y: 0, width: 16, height: 200))
+        }
         view.cancel()
     }
 
@@ -813,11 +948,11 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         XCTAssertFalse(view.isHidden, "the mixture ended the sliding")
         layer.contents = try picture(top: 32, height: 40)
         XCTAssertLessThan(try abs(shown(by: view, on: 32) - 5.5), 5.6, "it lost its place")
-        XCTAssertGreaterThan(view.layer.sublayers?.count ?? 0, 2, "it started over")
+        XCTAssertGreaterThan(pictureFrames(of: view).count, 2, "it started over")
 
         layer.contents = other
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(view.layer.sublayers?.count, 1, "the other text wasn't taken up")
+        XCTAssertEqual(pictureFrames(of: view).count, 1, "the other text wasn't taken up")
         view.cancel()
     }
 
@@ -828,9 +963,9 @@ final class GhosttyStepScrollViewTests: XCTestCase {
         let view = grabbed(layer)
         XCTAssertEqual(view.move(by: 2.9), 1)
         layer.contents = try picture(top: 44)
-        let newest = try XCTUnwrap(view.layer.sublayers?.last)
+        let newest = try XCTUnwrap(pictureFrames(of: view).last)
         // Six rows up shows the old text where it was; the finger is 2.9 rows further.
-        XCTAssertLessThan(newest.frame.minY, -50)
+        XCTAssertLessThan(newest.minY, -50)
         view.cancel()
     }
 }
